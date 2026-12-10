@@ -308,8 +308,13 @@ var LiteratureFlow = (() => {
   function registerMenus(){
     if(!Zotero.MenuManager)throw new Error('Zotero MenuManager unavailable');
     const task=(target,label,initialAction)=>({menuType:'menuitem',onShowing:(e,c)=>c.menuElem.setAttribute('label',label),onCommand:(e,c)=>open(target,c,initialAction)});
+    const readL1={menuType:'menuitem',onShowing:(e,c)=>c.menuElem.setAttribute('label','阅读 L1 概览'),onCommand:async(e,c)=>{
+      try{const count=await api.openL1({selection:(c?.items||Zotero.getMainWindow().ZoteroPane.getSelectedItems()).map(i=>typeof i==='number'?i:i.id),collections:[]});if(count!==1)notice('L1 阅读','请选择一篇文献。');}
+      catch(error){notice('L1 阅读',error.message||String(error));}
+    }};
     const actions=target=>[
       task(target,'查看状态与任务表','overview'),
+      ...(target==='main/library/item'?[readL1]:[]),
       task(target,target==='main/library/collection'?'检查本分类（只读）':'检查选中文献（只读）','check'),
       task(target,'按当前评分补齐缺失','fill-rating'),
       task(target,'补齐至 L1 概览','fill-l1'),
@@ -358,6 +363,17 @@ var LiteratureFlow = (() => {
   }
   const api={
     async settings(){return {config:{...config,bindings:undefined},role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,contract:pack.id};},
+    async openL1(args){
+      const items=await selected(args,false);
+      if(items.length!==1)return items.length;
+      const stage=C.inspect(items[0],pack,engine.state.tasks).L1;
+      if(stage.state!=='complete'||!stage.note?.id)throw new Error(stage.state==='missing'?'尚无 L1 概览；可右键选择“补齐至 L1 概览”。':'L1 状态为'+stage.state+'，请先在任务表核对。');
+      const pane=Zotero.getMainWindow().ZoteroPane;
+      if(typeof pane.openNote==='function')await pane.openNote(stage.note.id,{openInWindow:false});
+      else if(typeof pane.openNoteWindow==='function')await pane.openNoteWindow(stage.note.id);
+      else throw new Error('当前 Zotero 版本不支持打开笔记');
+      return 1;
+    },
     async exclusions(){return {
       tags:[...config.excludedTags],
       collections:config.excludedCollectionKeys.map(identity=>{const collection=collectionFromIdentity(identity);return {identity,name:collection?collectionPath(collection):identity,available:!!collection};})
