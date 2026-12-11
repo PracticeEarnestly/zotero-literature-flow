@@ -265,14 +265,16 @@ var LFCore = (() => {
       });
     }
     async taskAction(ids, action) {
-      if (!['cancel','retry','revalidate'].includes(action)) throw new Error('无效的任务操作');
+      if (!['cancel','retry','revalidate','refresh'].includes(action)) throw new Error('无效的任务操作');
       return this.serial(async()=>{
-        if(['retry','revalidate'].includes(action) && !this.canRun())throw new Error('恢复执行队列后才能重试');
+        if(['retry','revalidate','refresh'].includes(action) && !this.canRun())throw new Error('恢复执行队列后才能重试');
         const selected=new Set(ids);let count=0;
         for(const t of this.state.tasks){
           if(!selected.has(t.id))continue;
           if(action==='cancel' && !['completed','cancelled'].includes(t.status)){
             t.status='cancelled';t.reason='user';t.generation++;count++;
+          }else if(action==='refresh' && t.status==='waiting' && /^waiting-/.test(t.reason||'')){
+            t.nextAt=0;t.lastCheckedAt=0;count++;
           }else if(action==='revalidate' && t.status==='failed' && /^output-/.test(t.reason||'') && t.response){
             t.status='queued';t.reason='checking-saved-response';t.cachedOnly=true;t.nextAt=0;count++;
           }else if(action==='retry' && t.status==='failed'){

@@ -53,6 +53,11 @@ test('host task table resolves titles and cancels a single stage without inferen
  const q=await r.args.api.queue();assert.equal(q.tasks[0].title,'Test paper');assert.equal(q.tasks.length,2);assert.equal(r.requests,0);
  assert.equal(await r.args.api.taskAction([q.tasks[1].id],'cancel'),1);const after=await r.args.api.queue();assert.equal(after.tasks[0].status,'queued');assert.equal(after.tasks[1].status,'cancelled');assert.equal(r.requests,0);assert.equal(r.saves,0);
 });
+test('task table remains usable when a task item cannot provide a title',async()=>{
+ const r=runtime();await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);
+ const get=r.Zotero.Items.getAsync;r.Zotero.Items.getAsync=async id=>id===1?{}:get(id);
+ const q=await r.args.api.queue();assert.equal(q.tasks[0].title,'PAPER001');
+});
 test('one-click automation preserves its initial history and reconciles a rating missed while paused',async()=>{
  const r=runtime();await r.start();await r.args.api.configure({role:'executor',baseURL:'http://localhost:9527/v1',model:'test'},'');
  await r.args.api.startAutomation();const statePath='/profile/literature-flow-v1/state.json',before=JSON.parse(r.files.get(statePath));

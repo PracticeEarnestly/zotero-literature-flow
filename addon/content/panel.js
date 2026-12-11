@@ -80,13 +80,15 @@ function selectionState(){
   $('selectTasks').checked=rows.length>0&&rows.every(t=>selectedTasks.has(t.id));$('selectTasks').indeterminate=selectedTasks.size>0&&!$('selectTasks').checked;
   $('selectTasks').disabled=!rows.length;
   $('cancelTasks').disabled=!selectedTasks.size;
+  $('cancelVisibleTasks').disabled=!rows.length;
+  $('refreshTasks').disabled=queueState?.paused||queueState?.role!=='executor'||!rows.some(t=>selectedTasks.has(t.id)&&t.status==='waiting'&&/^waiting-/.test(t.reason||''));
   $('retryTasks').disabled=queueState?.paused||queueState?.role!=='executor'||!rows.some(t=>selectedTasks.has(t.id)&&t.status==='failed');
   $('taskCount').textContent=`当前显示 ${visibleTasks().length} 项 · 已选择 ${selectedTasks.size} 项`;
   $('queueSection').classList.toggle('has-selection',selectedTasks.size>0);
 }
 async function operateTasks(ids,action){
   if(action==='retry'&&!confirm(`重试 ${ids.length} 个失败任务？可能重新调用模型，已有结果会再次核对。`))return;
-  try{const count=await api.taskAction(ids,action);for(const id of ids)selectedTasks.delete(id);queueSignature='';message(`${action==='cancel'?'已取消':action==='revalidate'?'已排队检查已存结果（不调用模型）':'已重新排队'} ${count} 个任务。已有笔记保留。`);await refreshQueue();}catch(e){message(e.message||String(e));}
+  try{const count=await api.taskAction(ids,action);for(const id of ids)selectedTasks.delete(id);queueSignature='';message(`${action==='cancel'?'已取消':action==='refresh'?'已安排重新检查':action==='revalidate'?'已排队检查已存结果（不调用模型）':'已重新排队'} ${count} 个任务。已有笔记保留。`);await refreshQueue();}catch(e){message(e.message||String(e));}
 }
 function renderQueue(){
   renderTaskFilters();const rows=visibleTasks();selectionState();$('tasks').replaceChildren();
@@ -140,6 +142,8 @@ $('taskSearch').addEventListener('input',renderQueue);
 $('selectTasks').addEventListener('change',()=>{for(const t of visibleTasks())if(!['completed','cancelled'].includes(t.status)){if($('selectTasks').checked)selectedTasks.add(t.id);else selectedTasks.delete(t.id);}renderQueue();});
 $('queueRefresh').addEventListener('click',()=>refreshQueue().catch(e=>message(e.message)));
 $('cancelTasks').addEventListener('click',()=>operateTasks([...selectedTasks],'cancel'));
+$('cancelVisibleTasks').addEventListener('click',()=>{const ids=visibleTasks().filter(t=>!['completed','cancelled'].includes(t.status)).map(t=>t.id);if(ids.length&&confirm(`取消当前显示的 ${ids.length} 个未完成任务？已有笔记和任务记录会保留。`))operateTasks(ids,'cancel');});
+$('refreshTasks').addEventListener('click',()=>operateTasks((queueState?.tasks||[]).filter(t=>selectedTasks.has(t.id)&&t.status==='waiting'&&/^waiting-/.test(t.reason||'')).map(t=>t.id),'refresh'));
 $('retryTasks').addEventListener('click',()=>operateTasks((queueState?.tasks||[]).filter(t=>selectedTasks.has(t.id)&&t.status==='failed').map(t=>t.id),'retry'));
 function button(id,fn){$(id).addEventListener('click',async()=>{const el=$(id);el.disabled=true;try{await fn();await refresh();}catch(e){message(e.message||String(e));}finally{el.disabled=false;}});}
 function preview(action){

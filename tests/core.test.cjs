@@ -141,6 +141,14 @@ test('task-table retry only revives selected failed tasks and requires an active
  await f.e.controls({paused:true});await assert.rejects(()=>f.e.taskAction([l1.id],'retry'),/恢复执行队列/);await f.e.controls({paused:false});
  assert.equal(await f.e.taskAction([l1.id,l2.id],'retry'),1);assert.equal(l1.status,'queued');assert.equal(l1.response,undefined);assert.equal(l2.status,'queued');assert.equal(l2.reason,'');
 });
+test('refreshing waiting tasks makes only selected input waits due without clearing records',async()=>{
+ const f=fixture();await f.e.plan(f.item,3);const [l1,l2,l3]=f.e.state.tasks;
+ l1.status='waiting';l1.reason='waiting-pdf';l1.nextAt=999999;l1.lastCheckedAt=123;l1.response='saved';
+ l2.status='waiting';l2.reason='review-prerequisite';l2.nextAt=999999;
+ l3.status='completed';
+ await f.e.controls({paused:true});await assert.rejects(()=>f.e.taskAction([l1.id],'refresh'),/恢复/);await f.e.controls({paused:false});
+ assert.equal(await f.e.taskAction([l1.id,l2.id,l3.id],'refresh'),1);assert.equal(l1.nextAt,0);assert.equal(l1.lastCheckedAt,0);assert.equal(l1.response,'saved');assert.equal(l2.nextAt,999999);assert.equal(l3.status,'completed');assert.equal(f.calls,0);assert.equal(f.commits,0);
+});
 test('read-only feed and deleted-item events never extend the personal baseline',async()=>{
  const f=fixture();await f.e.baseline([f.item]);f.e.state.auto=true;
  await f.e.observe(paper({key:'FEED0001',writable:false,dateAdded:20000}));await f.e.observe(paper({key:'DELETED1',deleted:true,dateAdded:20000}));

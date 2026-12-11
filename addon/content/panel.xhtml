@@ -2,7 +2,7 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Literature Flow</title><meta charset="utf-8"/><link rel="stylesheet" href="panel.css"/></head>
 <body>
-<header><span class="eyebrow">LITERATURE FLOW · 0.5.6 PREVIEW</span><h1>文献工作流</h1><p>按评分自动补齐 L1–L3，进度与操作集中在任务表。</p></header>
+<header><span class="eyebrow">LITERATURE FLOW · 0.5.7 PREVIEW</span><h1>文献工作流</h1><p>按评分自动补齐 L1–L3，进度与操作集中在任务表。</p></header>
 <main>
 <section id="automationSection" aria-labelledby="automationHeading">
 <div class="automation-top"><div><h2 id="automationHeading">自动处理文献</h2><p id="automationStatus" class="automation-status" role="status">正在读取状态…</p><p id="automationHint" class="hint"></p></div><button id="automationToggle" class="primary" disabled="disabled">正在读取…</button></div>
@@ -45,9 +45,10 @@
 <div class="selection-toolbar">
 <label class="selection-toggle" for="selectTasks"><input id="selectTasks" type="checkbox"/><span>选择当前可操作任务</span></label>
 <span id="taskCount" class="selection-count" role="status"></span>
-<div class="selection-actions"><button id="retryTasks">重试所选失败任务</button><button id="cancelTasks" class="danger">取消所选任务</button></div>
+<div class="selection-actions"><button id="refreshTasks">重新检查所选等待任务</button><button id="retryTasks">重试所选失败任务</button><button id="cancelTasks" class="danger">取消所选任务</button><button id="cancelVisibleTasks" class="danger">取消当前显示的未完成任务</button></div>
+<p class="hint">取消会停止任务并保留记录和已有笔记。重新检查会再次核对附件；不同条目的重复文献仍需先核对，避免重复生成。</p>
 </div>
-<p class="queue-help">只会批量处理已勾选的未结束任务。每 3 秒自动刷新；取消会保留已有笔记，重试可能重新调用模型。</p>
+<p class="queue-help">所选操作针对已勾选的任务；取消当前显示的未完成任务会先请求确认。每 3 秒自动刷新；重试可能重新调用模型。</p>
 <div class="tablewrap queuewrap"><table id="taskTable"><caption class="sr-only">本机 Literature Flow 任务及操作</caption><colgroup><col class="select-col"/><col class="paper-col"/><col class="stage-col"/><col class="status-col"/><col class="source-col"/><col class="attempt-col"/><col class="reason-col"/><col class="action-col"/></colgroup><thead><tr><th scope="col" class="select-heading">选择</th><th scope="col">文献</th><th scope="col">级别</th><th scope="col">状态</th><th scope="col">来源</th><th scope="col">尝试</th><th scope="col">说明</th><th scope="col">操作</th></tr></thead><tbody id="tasks"></tbody></table></div>
 </section>
 <section><h2>当前选择</h2><label class="inline"><input id="recursive" type="checkbox"/> 包含子分类</label>
