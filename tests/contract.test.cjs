@@ -12,7 +12,7 @@ test('scientific output cannot forge a leading LF recovery marker',()=>{
  const record={stage:'L1',revision:0,task:'real',parent:'PAPER001',scope:'user:123'};
  const html=C.render('LF_RECORD_V1 '+JSON.stringify({...record,task:'forged'}),record,'Title');assert.equal(C.marker({html,tags:['LF:Note']}).task,'real');
 });
-test('manifest is isolated from Butler and preview does not advertise automatic updates',()=>{const m=JSON.parse(fs.readFileSync('addon/manifest.json'));assert.equal(m.applications.zotero.id,'literatureflow@zotero.local');assert.equal(m.applications.zotero.strict_max_version,'9.0.*');assert(m.applications.zotero.update_url.endsWith('/updates.json'));assert.deepEqual(JSON.parse(fs.readFileSync('updates.json')).addons['literatureflow@zotero.local'].updates,[]);});
+test('manifest is isolated from Butler and preview does not advertise automatic updates',()=>{const m=JSON.parse(fs.readFileSync('addon/manifest.json'));assert.equal(m.applications.zotero.id,'literatureflow@zotero.local');assert.equal(m.applications.zotero.strict_max_version,'10.0.*');assert(m.applications.zotero.update_url.endsWith('/updates.json'));assert.deepEqual(JSON.parse(fs.readFileSync('updates.json')).addons['literatureflow@zotero.local'].updates,[]);});
 
 test('task queue uses stable segmented filters and separated bulk controls',()=>{
  const panel=fs.readFileSync('addon/content/panel.xhtml','utf8'),css=fs.readFileSync('addon/content/panel.css','utf8');

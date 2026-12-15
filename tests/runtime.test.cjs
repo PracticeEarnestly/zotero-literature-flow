@@ -17,12 +17,13 @@ function runtime(){
  const Components={interfaces:{nsIFile:1,nsICryptoHash:2,nsILoginInfo:3},classes:{'@mozilla.org/security/hash;1':{createInstance:()=>({SHA256:1,init(){this.h=crypto.createHash('sha256');},update:b=>{},finish:()=>''})},'@mozilla.org/login-manager/loginInfo;1':{createInstance:()=>({init(a,b,c,d,password){this.password=password;}})}}};
  // Real SHA-256 behavior rather than a constant source identity.
  Components.classes['@mozilla.org/security/hash;1'].createInstance=()=>({SHA256:1,init(){this.h=crypto.createHash('sha256');},update(b){this.h.update(b);},finish(){return this.h.digest('latin1');}});
- const IOUtils={exists:async p=>files.has(p),readUTF8:async p=>{if(!files.has(p))throw new Error('not found');return files.get(p);},writeUTF8:async(p,v)=>files.set(p,v),makeDirectory:async()=>{},stat:async()=>({size:3,lastModified:123})};
+ const IOUtils={exists:async p=>files.has(p),read:async p=>Buffer.from(files.get(p)),copy:async(a,b)=>files.set(b,files.get(a)),readUTF8:async p=>{if(!files.has(p))throw new Error('not found');return files.get(p);},writeUTF8:async(p,v)=>files.set(p,v),makeDirectory:async()=>{},stat:async()=>({size:3,lastModified:123})};
  const context=vm.createContext({Zotero,Services,Components,IOUtils,PathUtils:path.posix,TextEncoder,AbortController,rootURI:'resource://test/',setTimeout:(fn,ms)=>{const id=++timerID;timers.push({id,fn,ms});return id;},clearTimeout:id=>{const index=timers.findIndex(t=>t.id===id);if(index>=0)timers.splice(index,1);},ChromeUtils:{importESModule:()=>({FilePicker:class{modeOpen=0;modeSave=1;returnCancel=1;file='/export.json';init(){}appendFilter(){}async show(){return 0;}}})},fetch:async(url,options)=>{assert(!tx);requests++;return {ok:true,json:async()=>url.endsWith('/models')?{data:[{id:'test'}]}:{choices:[{finish_reason:'stop',message:{content:'A supported finding.\nDATA_AVAILABILITY: NotReported\nDATA_ACCESSION: Not reported\nZOTERO_TAGS_JSON_START\n{"evidence":["Evidence:E2"]}\nZOTERO_TAGS_JSON_END'}}]}};}});
  for(const f of ['lib/markdown-it.min.js','core.js','notes.js','workflow.js'])vm.runInContext(fs.readFileSync('addon/content/'+f,'utf8'),context,{filename:f});
- return {context,Zotero,files,menus,timers,parent,lib,collections,openedNotes,get requests(){return requests;},get saves(){return saves;},get commits(){return commits;},get args(){return args;},async start(){await context.LiteratureFlow.startup();menus[0].menus[0].menus[0].onCommand(null,{items:[parent]});},async configure(){await args.api.configure({role:'executor',baseURL:'http://localhost:9527/v1',model:'test'},'local-test-key');await args.api.resume();},async tick(){await timers.shift().fn();}};
+ return {context,Zotero,files,items,menus,timers,parent,lib,collections,openedNotes,get requests(){return requests;},get saves(){return saves;},get commits(){return commits;},get args(){return args;},async start(){await context.LiteratureFlow.startup();menus[0].menus[0].menus[0].onCommand(null,{items:[parent]});},async configure(){await args.api.configure({role:'executor',baseURL:'http://localhost:9527/v1',model:'test'},'local-test-key');await args.api.resume();},async tick(){await timers.shift().fn();}};
 }
 test('host adapter startup is standby, menus register once, selection is read-only',async()=>{const r=runtime();await r.start();assert.equal(r.menus.length,3);const v=await r.args.api.view(r.args,false);assert.equal(v.role,'reader-standby');assert.equal(r.requests,0);assert.equal(r.saves,0);assert.equal(v.items[0].input.mode,'PDF_TEXT');await r.context.LiteratureFlow.shutdown();});
+test('startup loads a jar contract as a local resource on Zotero 10',async()=>{const r=runtime();let calls=0;r.Zotero.File={getResourceAsync:async url=>{assert(url.endsWith('/content/contracts/legacy.json'));calls++;return JSON.stringify(pack);}};r.Zotero.HTTP.request=async()=>{throw Error('jar URL must not use HTTP');};await r.start();assert.equal(calls,1);assert.equal(r.menus.length,3);});
 test('item and collection context submenus offer direct task choices',async()=>{
  const r=runtime();await r.start();const item=r.menus.find(m=>m.target==='main/library/item').menus[0];assert.equal(item.menuType,'submenu');assert.equal(item.menus.length,8);item.menus[6].onCommand(null,{items:[r.parent]});assert.equal(r.args.initialAction,'fill-l3');
  const menu=r.menus.find(m=>m.target==='main/library/collection'),submenu=menu.menus[0];assert.equal(submenu.menuType,'submenu');assert.equal(submenu.menus.length,9);
@@ -45,6 +46,42 @@ test('host adapter unknown/partial PDF indexing waits without an inference reque
 test('host adapter completes a missing native PDF index before requesting L1',async()=>{
  const r=runtime();let complete=false,indexed=0;r.Zotero.Fulltext.getPages=async()=>complete?{indexedPages:10,total:10}:{indexedPages:5,total:10};r.Zotero.Fulltext.indexItems=async(ids,options)=>{assert.deepEqual(plain(ids),[2]);assert.equal(options.complete,true);indexed++;complete=true;};
  await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(indexed,1);assert.equal(r.requests,1);assert.equal(r.commits,1);
+});
+test('identical PDF annotations move to retained attachment with a backup before trashing duplicate',async()=>{
+ const r=runtime(),first=r.items.get(2),ann={key:'ANNOT001',parentItemID:4,annotationIsExternal:false,toJSON:()=>({key:'ANNOT001',text:'highlight'})};
+ const common={isImportedAttachment:()=>true,getNote:()=>'',getTags:()=>[],getRelations:()=>({}),getRelationsByPredicate:()=>[],addRelation:()=>{},getAnnotations:()=>[],save:async()=>{}};
+ Object.assign(first,common);const second={...first,id:4,key:'PDF00002',getAnnotations:()=>[ann]};r.items.set(4,second);r.parent.getAttachments=()=>[2,4];r.Zotero.Reader={_readers:[]};r.Zotero.Relations={replacedItemPredicate:'replaces'};r.Zotero.URI={getItemURI:()=> 'zotero://item'};r.Zotero.DB.valueQueryAsync=async()=>0;let moved=0;
+ r.Zotero.Items.moveChildItems=async(from,to,opts)=>{assert.equal(from,second);assert.equal(to,first);assert.equal(opts.includeTrashed,true);assert([...r.files.keys()].some(k=>k.endsWith('/manifest.json')));ann.parentItemID=to.id;moved++;};
+ await r.start();await r.configure();await r.args.api.view(r.args,false);assert.equal(moved,0);assert.equal(second.deleted,false);
+ await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(moved,1);assert.equal(second.deleted,true);assert.equal(r.requests,1);assert([...r.files.keys()].some(k=>k.endsWith('/original.pdf')));
+});
+test('identical PDF cleanup skips an attachment with an open reader',async()=>{
+ const r=runtime(),first=r.items.get(2),common={isImportedAttachment:()=>true,getNote:()=>'',getTags:()=>[],getRelations:()=>({}),getRelationsByPredicate:()=>[],addRelation:()=>{},getAnnotations:()=>[],save:async()=>{}};
+ Object.assign(first,common);const second={...first,id:4,key:'PDF00002'};r.items.set(4,second);r.parent.getAttachments=()=>[2,4];r.Zotero.Reader={_readers:[{itemID:4}]};let moved=0;r.Zotero.Items.moveChildItems=async()=>moved++;
+ await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(moved,0);assert.equal(second.deleted,false);assert.equal(r.requests,1);
+});
+test('identical PDF is retained when backup verification fails',async()=>{
+ const r=runtime(),first=r.items.get(2),common={isImportedAttachment:()=>true,getNote:()=>'',getTags:()=>[],getRelations:()=>({}),getRelationsByPredicate:()=>[],addRelation:()=>{},getAnnotations:()=>[],save:async()=>{}};
+ Object.assign(first,common);const second={...first,id:4,key:'PDF00002'};r.items.set(4,second);r.parent.getAttachments=()=>[2,4];r.Zotero.Reader={_readers:[]};r.Zotero.Relations={replacedItemPredicate:'replaces'};r.Zotero.URI={getItemURI:()=> 'zotero://item'};r.Zotero.DB.valueQueryAsync=async()=>0;let moved=0;r.Zotero.Items.moveChildItems=async()=>moved++;
+ r.context.IOUtils.copy=async(a,b)=>r.files.set(b,'corrupt');await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(moved,0);assert.equal(second.deleted,false);assert.equal(r.requests,1);
+});
+test('published PDF is selected over accepted article while both files remain intact',async()=>{
+ const r=runtime(),first=r.items.get(2),title='Inflammasome activation in ankylosing spondylitis is associated with gut dysbiosis';
+ first.getFilePathAsync=async()=>'/pdf/final';const second={...first,id:4,key:'PDF00002',getFilePathAsync:async()=>'/pdf/accepted'};
+ r.items.set(4,second);r.parent.getAttachments=()=>[2,4];r.parent.getField=k=>({title,DOI:'10.1002/art.41644',extra:'rate: 2'}[k]||'');
+ r.files.set('/pdf/final','final');r.files.set('/pdf/accepted','accepted');r.files.set('/text/2',title+' DOI 10.1002/art.41644');r.files.set('/text/4','Accepted Article '+title);
+ r.Zotero.Fulltext.getItemCacheFile=p=>({path:'/text/'+p.id});
+ await r.start();await r.configure();const v=await r.args.api.view(r.args,false);assert.equal(v.items[0].input.pdfKey,'PDF00001');assert.equal(v.items[0].input.pdfSelection,'automatic');
+ await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(r.requests,1);assert.equal(second.deleted,false);
+});
+for(const annotated of [false,true])test(`accepted version cleanup ${annotated?'preserves annotations':'backs up unannotated manuscript'}`,async()=>{
+ const r=runtime(),first=r.items.get(2),title='Inflammasome activation in ankylosing spondylitis is associated with gut dysbiosis';
+ const ann={annotationIsExternal:false,toJSON:()=>({key:'ANNOT001'})},common={isImportedAttachment:()=>true,getNote:()=>'',getTags:()=>[],getRelations:()=>({}),getAnnotations:()=>[],save:async()=>{}};
+ Object.assign(first,common);first.getFilePathAsync=async()=>'/pdf/final';const second={...first,id:4,key:'PDF00002',getFilePathAsync:async()=>'/pdf/accepted',getAnnotations:()=>annotated?[ann]:[],hasEmbeddedAnnotations:async()=>false};
+ r.items.set(4,second);r.parent.getAttachments=()=>[2,4];r.parent.getField=k=>({title,DOI:'10.1002/art.41644',extra:'rate: 2'}[k]||'');r.files.set('/pdf/final','final');r.files.set('/pdf/accepted','accepted');r.files.set('/text/2',title+' DOI 10.1002/art.41644');r.files.set('/text/4','Accepted Article '+title);
+ r.Zotero.Fulltext.getItemCacheFile=p=>({path:'/text/'+p.id});r.Zotero.Reader={_readers:[]};r.Zotero.Items.moveChildItems=async()=>{throw Error('different versions must not move annotations');};r.Zotero.DB.valueQueryAsync=async()=>0;
+ await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(second.deleted,!annotated);assert.equal(r.requests,1);
+ if(!annotated)assert([...r.files.keys()].some(k=>k.endsWith('/original.pdf')));
 });
 test('host adapter corrupt state fails closed and preserves original bytes',async()=>{const r=runtime();const p='/profile/literature-flow-v1/state.json';r.files.set(p,'corrupt');await assert.rejects(()=>r.start(),/corrupt-local-state/);assert.equal(r.files.get(p),'corrupt');assert.equal(r.saves,0);});
 

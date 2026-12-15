@@ -139,12 +139,71 @@ var LiteratureFlow = (() => {
     }
     return source;
   }
-  async function input(item) {
+  async function pdfDigest(path){const bytes=await IOUtils.read(path),h=Components.classes['@mozilla.org/security/hash;1'].createInstance(Components.interfaces.nsICryptoHash);h.init(h.SHA256);h.update(bytes,bytes.length);return Array.from(h.finish(false),c=>c.charCodeAt(0).toString(16).padStart(2,'0')).join('');}
+  async function pdfCandidates(pdfs) {
+    const candidates=[];
+    for(const pdf of pdfs){
+      const path=await pdf.getFilePathAsync(),available=!!path&&await IOUtils.exists(path);
+      const row={key:pdf.key,name:pdf.getField('title')||'',available,path};
+      if(available){
+        const stat=await IOUtils.stat(path);row.stat=stat;
+        if(stat.size<=64*1024*1024)row.sha256=await pdfDigest(path);
+        const source=await ensureFulltext(pdf,path,stat);if(!source.reason)row.text=await IOUtils.readUTF8(source.cache);
+      }
+      candidates.push(row);
+    }
+    return candidates;
+  }
+  async function mergeIdenticalPDFs(parent,pdfs,selected,candidates,guard){
+    if(!guard || !guard() || !Zotero.Reader?._readers || Zotero.Sync?.Runner?.syncInProgress)return;
+    const chosen=candidates.find(c=>c.key===selected.key);if(!chosen?.sha256)return;
+    for(const from of pdfs){
+      const candidate=candidates.find(c=>c.key===from.key);
+      if(from.key===selected.key || !candidate?.sha256)continue;
+      const identical=candidate.sha256===chosen.sha256;
+      const accepted=!identical && C.acceptedVersionOf(candidate,chosen,parent.getField('title'),parent.getField('DOI'));
+      if(!identical && !accepted)continue;
+      try{
+        if(!guard() || parent.deleted || from.deleted || selected.deleted || from.parentItemID!==parent.id || selected.parentItemID!==parent.id)continue;
+        if(Zotero.Reader._readers.some(r=>r.itemID===from.id||r.itemID===selected.id))continue;
+        if(!from.isImportedAttachment?.() || !selected.isImportedAttachment?.() || typeof from.getAnnotations!=='function' || typeof Zotero.Items.moveChildItems!=='function')continue;
+        if(identical && (!Zotero.Relations?.replacedItemPredicate || typeof Zotero.URI?.getItemURI!=='function' || typeof selected.getRelationsByPredicate!=='function' || selected.getRelationsByPredicate(Zotero.Relations.replacedItemPredicate).length))continue;
+        if(from.getNote?.() || from.getTags?.().length || Object.keys(from.getRelations?.()||{}).length)continue;
+        const notes=await Zotero.Items.getAsync(parent.getNotes(true));if(notes.some(n=>n?.getNote?.().includes(from.key)))continue;
+        const annotations=from.getAnnotations(true);if(annotations.some(a=>a.annotationIsExternal || typeof a.toJSON!=='function'))continue;
+        if(typeof Zotero.DB.valueQueryAsync!=='function' || await Zotero.DB.valueQueryAsync('SELECT COUNT(*) FROM itemNotes WHERE note LIKE ?', ['%'+from.key+'%']))continue;
+        const other=await Zotero.Items.getAsync(parent.getAttachments());if(other.some(a=>a.id!==from.id && (a.getField?.('title')||'').includes(from.key)))continue;
+        if(accepted){
+          if(annotations.length || typeof from.hasEmbeddedAnnotations!=='function' || await from.hasEmbeddedAnnotations())continue;
+        }
+        const backup=PathUtils.join(dir,'pdf-backups',uuid());await IOUtils.makeDirectory(backup,{ignoreExisting:false,permissions:0o700});
+        const backupFile=PathUtils.join(backup,'original.pdf'),snapshot=JSON.stringify(annotations.map(a=>a.toJSON()));
+        await IOUtils.copy(candidate.path,backupFile,{noOverwrite:true});
+        if(await pdfDigest(backupFile)!==candidate.sha256)throw new Error('PDF backup verification failed');
+        await atomic(PathUtils.join(backup,'manifest.json'),{parent:parent.key,source:from.key,target:selected.key,kind:identical?'identical':'accepted-version',sha256:candidate.sha256,annotations:JSON.parse(snapshot),at:new Date().toISOString()});
+        if(!guard() || Zotero.Sync?.Runner?.syncInProgress || Zotero.Reader._readers.some(r=>r.itemID===from.id||r.itemID===selected.id))continue;
+        if(await pdfDigest(candidate.path)!==candidate.sha256 || await pdfDigest(chosen.path)!==chosen.sha256)continue;
+        await Zotero.DB.executeTransaction(async()=>{
+          if(!guard() || from.deleted || selected.deleted || from.parentItemID!==parent.id || selected.parentItemID!==parent.id || JSON.stringify(from.getAnnotations(true).map(a=>a.toJSON()))!==snapshot)throw new Error('PDF or annotations changed during merge');
+          if(identical){
+            await Zotero.Items.moveChildItems(from,selected,{includeTrashed:true});
+            if(annotations.some(a=>a.parentItemID!==selected.id))throw new Error('Annotation transfer failed');
+            selected.addRelation(Zotero.Relations.replacedItemPredicate,Zotero.URI.getItemURI(from));await selected.save();
+          }
+          from.deleted=true;await from.save();
+        });
+      }catch(e){Zotero.debug('[Literature Flow] duplicate PDF cleanup skipped: '+e);}
+    }
+  }
+  async function input(item,stage,contract,guard) {
     const parent=await Zotero.Items.getAsync(item.id),atts=await Zotero.Items.getAsync(parent.getAttachments());
     const binding=config.bindings[item.scope+'/'+item.key];
     const pdfs=atts.filter(a=>a.attachmentContentType==='application/pdf' && !a.deleted);
-    const pdf=binding ? pdfs.find(p=>p.key===binding.pdf) : pdfs.length===1 ? pdfs[0] : null;
+    const candidates=!binding && pdfs.length>1 ? await pdfCandidates(pdfs) : [];
+    const autoKey=candidates.length ? C.choosePDF(candidates,parent.getField('title'),parent.getField('DOI')) : null;
+    const pdf=binding ? pdfs.find(p=>p.key===binding.pdf) : pdfs.length===1 ? pdfs[0] : pdfs.find(p=>p.key===autoKey);
     if(!pdf)throw new Error(pdfs.length>1 ? 'waiting-main-pdf-selection' : 'waiting-pdf');
+    if(candidates.length && guard)await mergeIdenticalPDFs(parent,pdfs,pdf,candidates,guard);
     const path=await pdf.getFilePathAsync();
     if(!path || !await IOUtils.exists(path))throw new Error('waiting-local-pdf');
     const st=await IOUtils.stat(path);
@@ -164,7 +223,7 @@ var LiteratureFlow = (() => {
     const source=await ensureFulltext(pdf,path,st);
     if(source.reason)throw new Error(source.reason);
     const text=await IOUtils.readUTF8(source.cache);
-    return {text,hash:hash(text+'|'+pdf.key+'|'+st.size+'|'+st.lastModified),mode:'PDF_TEXT',complete:!!text.trim(),pdfKey:pdf.key,coverage:source.stats,imagesSent:0};
+    return {text,hash:hash(text+'|'+pdf.key+'|'+st.size+'|'+st.lastModified),mode:'PDF_TEXT',complete:!!text.trim(),pdfKey:pdf.key,pdfSelection:autoKey?'automatic':binding?'bound':'single',coverage:source.stats,imagesSent:0};
   }
   function endpoint(base) {
     const url=Services.io.newURI(base.trim());
@@ -255,8 +314,9 @@ var LiteratureFlow = (() => {
     // Profile directory is local and separate from Zotero's synced data directory.
     dir=PathUtils.join(Services.dirsvc.get('ProfD',Components.interfaces.nsIFile).path,'literature-flow-v1');
     await IOUtils.makeDirectory(PathUtils.join(dir,'responses'),{ignoreExisting:true,permissions:0o700});
-    const contractFile=await Zotero.HTTP.request('GET',rootURI+'content/contracts/legacy.json');
-    pack=JSON.parse(contractFile.responseText);
+    const contractURL=rootURI+'content/contracts/legacy.json';
+    const contractText=typeof Zotero.File?.getResourceAsync==='function' ? await Zotero.File.getResourceAsync(contractURL) : (await Zotero.HTTP.request('GET',contractURL)).responseText;
+    pack=JSON.parse(contractText);
     const state=await read(PathUtils.join(dir,'state.json'));
     engine=new C.Engine({now:()=>Date.now(),uuid,get,input,request,commit,
       save:s=>{const snapshot=JSON.parse(JSON.stringify(s));const p=writeChain.then(()=>atomic(PathUtils.join(dir,'state.json'),snapshot));writeChain=p.catch(()=>{});return p;},
@@ -439,7 +499,7 @@ var LiteratureFlow = (() => {
     async view(args,recursive){
       const items=await selected(args,recursive);
       const report=[];
-      for(const i of items){let source;try{const s=await input(i);source={mode:s.mode,characters:s.text.length,coverage:s.coverage};}catch(e){source=e.message;}
+      for(const i of items){let source;try{const s=await input(i);source={mode:s.mode,characters:s.text.length,coverage:s.coverage,pdfKey:s.pdfKey,pdfSelection:s.pdfSelection};}catch(e){source=e.message;}
         report.push({id:i.id,key:i.key,title:i.title,writable:i.writable,autoExcluded:i.autoExcluded,remoteRequests:i.tags.filter(tag=>requestPattern.test(tag)).map(tag=>Number(requestPattern.exec(tag)[1])),rating:C.rating(i.extra,i.tags,engine.state.tagAdapter),levels:Object.fromEntries(Object.entries(C.inspect(i,pack,engine.state.tasks)).map(([s,v])=>[s,{state:v.state,note:v.note?.key,shared:v.shared}])),input:source});}
       return {config:{...config,bindings:undefined},role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,contract:pack.id,items:report,tasks:engine.state.tasks.map(({id,parent,stage,status,reason,mode,revision,attempts})=>({id,parent,stage,status,reason,mode,revision,attempts}))};
     },

@@ -11,6 +11,7 @@ function inputLabel(input){
   if(typeof input==='string')return reasonLabels[input]||input;
   if(!input||typeof input!=='object')return '输入状态未知';
   const parts=[inputModes[input.mode]||input.mode||'文本输入'];
+  if(input.pdfKey)parts.push(`${input.pdfSelection==='automatic'?'自动选择':'主文'} ${input.pdfKey}`);
   if(Number.isFinite(input.characters))parts.push(`${input.characters.toLocaleString('zh-CN')} 字符`);
   const coverage=input.coverage;
   if(coverage&&typeof coverage==='object'&&Number.isFinite(coverage.indexedPages)&&Number.isFinite(coverage.total))parts.push(`已索引 ${coverage.indexedPages}/${coverage.total} 页`);

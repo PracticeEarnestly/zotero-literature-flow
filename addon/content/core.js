@@ -16,6 +16,32 @@ var LFCore = (() => {
     return {value:all.length ? Number(all[0]) : null, status:all.length ? 'valid' : 'unrated', source};
   }
   const target = r => r.status === 'conflict' ? 0 : r.value === 5 ? 3 : r.value >= 2 ? 2 : 1;
+  function acceptedVersionOf(candidate,selected,title,doi){
+    if(!candidate.text || !selected.text || !doi || !/\baccepted\s+(?:article|manuscript)\b/i.test(candidate.text.slice(0,12000)) || /\baccepted\s+(?:article|manuscript)\b/i.test(selected.text.slice(0,12000)))return false;
+    if(!selected.text.slice(0,12000).toLowerCase().includes(String(doi).toLowerCase()))return false;
+    const words=s=>new Set(String(s||'').toLowerCase().match(/[a-z0-9]+/g)||[]),required=words(title);
+    if(required.size<5)return false;
+    return [candidate,selected].every(c=>{const got=words(c.text.slice(0,12000));return [...required].filter(w=>got.has(w)).length/required.size>=0.85;});
+  }
+  function choosePDF(candidates,title,doi) {
+    if(!candidates.length)return null;
+    if(candidates.length===1)return candidates[0].key;
+    if(candidates.some(c=>!c.available))return null;
+    const ordered=[...candidates].sort((a,b)=>a.key.localeCompare(b.key));
+    if(ordered.every(c=>c.sha256 && c.sha256===ordered[0].sha256))return ordered[0].key;
+    const supplementary=c=>/(?:^|[^a-z0-9])(?:supplement(?:ary|al)?|supporting[ _-]+information|appendix|online[ _-]+resource)(?:[^a-z0-9]|$)/i.test(c.name||'');
+    const groups=new Map();for(const c of ordered.filter(c=>!supplementary(c))){const identity=c.sha256?'sha:'+c.sha256:'key:'+c.key;if(!groups.has(identity))groups.set(identity,c);}
+    const main=[...groups.values()];
+    if(main.length===1 && ordered.length>1)return main[0].key;
+    if(main.length<2 || !doi || main.some(c=>!c.text))return null;
+    const words=s=>new Set(String(s||'').toLowerCase().match(/[a-z0-9]+/g)||[]),required=words(title);
+    if(required.size<5)return null;
+    const hasTitle=c=>{const tokens=words(c.text.slice(0,12000));return [...required].filter(w=>tokens.has(w)).length/required.size>=0.85;};
+    const accepted=c=>/\baccepted\s+(?:article|manuscript)\b/i.test(c.text.slice(0,12000));
+    const matching=main.filter(hasTitle);if(matching.length!==main.length)return null;
+    const published=main.filter(c=>!accepted(c)&&c.text.slice(0,12000).toLowerCase().includes(String(doi).toLowerCase()));
+    return published.length===1 && main.filter(c=>c!==published[0]).every(accepted) ? published[0].key : null;
+  }
   const normalized = s => s.toLowerCase().replace(/[–—]/g,'-').replace(/\s*[/&]\s*/g,'/').replace(/^\s*\d+[.)、：:]\s*/,'').replace(/[：:]\s*$/,'').replace(/[^\p{L}\p{N}/-]+/gu,' ').trim();
   function checkSections(text, sections, markdown = true) {
     const lines = text.split(/\r?\n/);
@@ -315,7 +341,7 @@ var LFCore = (() => {
         let envelope=t.response ? await this.p.readResponse(t.response) : null;
         if(!envelope) {
           if(t.cachedOnly)throw new Error('review-saved-response-missing');
-          const input=await this.p.input(item,t.stage,this.pack);
+          const input=await this.p.input(item,t.stage,this.pack,()=>this.valid(t,item,generation));
           if(!input.complete || !input.text) throw new Error('waiting-fulltext');
           if(input.text.length>this.pack.maxInputChars) throw new Error('waiting-fulltext-too-long');
           if(!this.valid(t,await this.p.get(t.itemID),generation)) return true;
@@ -336,7 +362,7 @@ var LFCore = (() => {
           if((item.notes||[]).some(n=>records(n).some(r=>r.task===t.id))) {t.status='completed';t.noteKey=item.notes.find(n=>records(n).some(r=>r.task===t.id)).key;await this.save();return;}
           if(dependencies.some((s,i)=>found[s].state!=='complete' || !dependencyMatches(found[s],envelope.dependencies[i]))) throw new Error('review-dependency-changed');
           if(t.revision===0 && found[t.stage].state!=='missing' || t.revision>0 && !['complete','deleted','missing'].includes(found[t.stage].state)) throw new Error('review-concurrent-note');
-          const currentInput=await this.p.input(item,t.stage,this.pack);
+          const currentInput=await this.p.input(item,t.stage,this.pack,()=>this.valid(t,item,generation));
           if(currentInput.hash!==envelope.input.hash) throw new Error('review-source-changed');
           t.status='ready_to_commit';await this.save();
           const record={stage:t.stage,revision:t.revision,task:t.id,parent:t.parent,scope:t.scope,prompt:this.pack.id,source:envelope.input.mode,created:new Date(this.p.now()).toISOString(),previous:t.previous};
@@ -372,6 +398,6 @@ var LFCore = (() => {
       await this.save();
     }
   }
-  return {stages,escape,visible,rating,target,validate,marker,records,stageIdentity,dependencyMatches,inspect,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections};
+  return {stages,escape,visible,rating,target,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections};
 })();
 if (typeof module !== 'undefined') module.exports = LFCore;

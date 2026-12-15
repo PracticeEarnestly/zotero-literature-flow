@@ -126,6 +126,17 @@ test('historical Butler chat summaries are held, while unrelated human notes rem
  f.item.notes[0].tags=[];await f.e.plan(f.item,1);assert.equal(f.e.state.tasks.length,1);
 });
 
+test('main PDF selection uses identical files, supplements, and verified published versions',()=>{
+ const title='Inflammasome activation in ankylosing spondylitis is associated with gut dysbiosis',doi='10.1002/art.41644';
+ const a={key:'A',available:true,name:'paper.pdf',text:title+' DOI '+doi};
+ const b={key:'B',available:true,name:'accepted.pdf',text:'Accepted Article '+title};
+ assert.equal(C.choosePDF([{...a,sha256:'1'},{...b,sha256:'1'}],title,doi),'A');
+ assert.equal(C.choosePDF([a,{...b,name:'Supplementary information.pdf'}],title,doi),'A');
+ assert.equal(C.choosePDF([a,b],title,doi),'A');
+ assert.equal(C.choosePDF([a,{...b,text:title+' different version'}],title,doi),null);
+ assert.equal(C.choosePDF([a,{...b,available:false}],title,doi),null);
+ assert.equal(C.choosePDF([a,{...b,text:'Accepted Article unrelated title'}],title,doi),null);
+});
 test('task-table cancel targets exact IDs, works while paused, and preserves completed notes',async()=>{
  const f=fixture();await f.e.plan(f.item,3);await f.e.step();const [l1,l2,l3]=f.e.state.tasks;
  await f.e.controls({paused:true});const count=await f.e.taskAction([l1.id,l2.id],'cancel');
