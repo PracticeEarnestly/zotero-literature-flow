@@ -16,6 +16,7 @@ var LFCore = (() => {
     return {value:all.length ? Number(all[0]) : null, status:all.length ? 'valid' : 'unrated', source};
   }
   const target = r => r.status === 'conflict' ? 0 : r.value === 5 ? 3 : r.value >= 2 ? 2 : 1;
+  const supplementaryPDF=name=>/(?:^|[^a-z0-9])(?:supplement(?:ary|al)?|supporting[ _-]+information|appendix|online[ _-]+resource)(?:[^a-z0-9]|$)/i.test(name||'');
   function acceptedVersionOf(candidate,selected,title,doi){
     if(!candidate.text || !selected.text || !doi || !/\baccepted\s+(?:article|manuscript)\b/i.test(candidate.text.slice(0,12000)) || /\baccepted\s+(?:article|manuscript)\b/i.test(selected.text.slice(0,12000)))return false;
     if(!selected.text.slice(0,12000).toLowerCase().includes(String(doi).toLowerCase()))return false;
@@ -29,8 +30,7 @@ var LFCore = (() => {
     if(candidates.some(c=>!c.available))return null;
     const ordered=[...candidates].sort((a,b)=>a.key.localeCompare(b.key));
     if(ordered.every(c=>c.sha256 && c.sha256===ordered[0].sha256))return ordered[0].key;
-    const supplementary=c=>/(?:^|[^a-z0-9])(?:supplement(?:ary|al)?|supporting[ _-]+information|appendix|online[ _-]+resource)(?:[^a-z0-9]|$)/i.test(c.name||'');
-    const groups=new Map();for(const c of ordered.filter(c=>!supplementary(c))){const identity=c.sha256?'sha:'+c.sha256:'key:'+c.key;if(!groups.has(identity))groups.set(identity,c);}
+    const groups=new Map();for(const c of ordered.filter(c=>!supplementaryPDF(c.name))){const identity=c.sha256?'sha:'+c.sha256:'key:'+c.key;if(!groups.has(identity))groups.set(identity,c);}
     const main=[...groups.values()];
     if(main.length===1 && ordered.length>1)return main[0].key;
     if(main.length<2 || !doi || main.some(c=>!c.text))return null;
@@ -256,6 +256,23 @@ var LFCore = (() => {
     async plan(item, level, mode='manual', regenerate=false) {
       return this.serial(() => this._plan(item,level,mode,regenerate,true));
     }
+    async observePDF(item,pdfKey) {
+      return this.serial(async()=>{
+        if(!this.canRun()||!this.state.auto||!this.state.enabledAt||!this.state.pdfSeen)return false;
+        const key=item.scope+'/'+item.key+'/'+pdfKey;if(this.state.pdfSeen[key])return false;
+        this.state.pdfSeen[key]=true;
+        if(!item.writable||item.deleted||item.autoExcluded){await this.save();return false;}
+        const r=rating(item.extra,item.tags,this.state.tagAdapter),found=inspect(item,this.pack,this.state.tasks);
+        if(!target(r)||found.L1.state!=='missing'){await this.save();return false;}
+        let existing=this.state.tasks.find(t=>t.scope===item.scope&&t.parent===item.key&&t.stage==='L1'&&t.revision===0);
+        if(existing?.status==='cancelled'&&existing.reason==='user'){
+          existing.status='queued';existing.reason='pdf-added';existing.mode='automatic';existing.generation++;existing.attempts=0;existing.nextAt=0;delete existing.response;delete existing.cachedOnly;
+          await this._plan(item,target(r),'automatic',false,false);
+        }else if(existing?.status==='waiting'&&/^waiting-/.test(existing.reason||'')){existing.nextAt=0;existing.lastCheckedAt=0;}
+        else if(!existing)await this._plan(item,target(r),'automatic',false,false);
+        await this.save();return true;
+      });
+    }
     async _plan(item, level, mode, regenerate, revive) {
       if (!this.canRun() || !item.writable || item.deleted) return;
       const found=inspect(item,this.pack,this.state.tasks);
@@ -398,6 +415,6 @@ var LFCore = (() => {
       await this.save();
     }
   }
-  return {stages,escape,visible,rating,target,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections};
+  return {stages,escape,visible,rating,target,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections};
 })();
 if (typeof module !== 'undefined') module.exports = LFCore;

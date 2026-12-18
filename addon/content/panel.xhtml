@@ -2,12 +2,12 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Literature Flow</title><meta charset="utf-8"/><link rel="stylesheet" href="panel.css"/></head>
 <body>
-<header><span class="eyebrow">LITERATURE FLOW · 0.5.8 PREVIEW</span><h1>文献工作流</h1><p>按评分自动补齐 L1–L3，进度与操作集中在任务表。</p></header>
+<header><span class="eyebrow">LITERATURE FLOW · 0.5.9 PREVIEW</span><h1>文献工作流</h1><p>按评分自动补齐 L1–L3，进度与操作集中在任务表。</p></header>
 <main>
 <section id="automationSection" aria-labelledby="automationHeading">
 <div class="automation-top"><div><h2 id="automationHeading">自动处理文献</h2><p id="automationStatus" class="automation-status" role="status">正在读取状态…</p><p id="automationHint" class="hint"></p></div><button id="automationToggle" class="primary" disabled="disabled">正在读取…</button></div>
 <p id="automationHistory" class="history-note"></p>
-<div class="rules"><p><strong>何时处理</strong><span>开启后新增文献，或实际修改评分时</span></p><p><strong>处理到哪一级</strong><span>未评分 / 0–1 星 → L1；2–4 星 → L2；5 星 → L3</span></p><p><strong>如何避免重复</strong><span>已有有效结果会跳过；待核对结果和不完整全文会等待</span></p></div>
+<div class="rules"><p><strong>何时处理</strong><span>新增文献、已有文献新添主文 PDF，或实际修改评分时</span></p><p><strong>处理到哪一级</strong><span>未评分 / 0–1 星 → L1；2–4 星 → L2；5 星 → L3</span></p><p><strong>如何避免重复</strong><span>已有有效结果会跳过；待核对结果和不完整全文会等待</span></p></div>
 <div class="buttons"><button id="showTasks">查看任务</button><span id="automationCounts" class="hint"></span></div>
 <details id="exclusionSettings" class="exclusion-settings"><summary id="exclusionSummary">自动排除 · 正在读取…</summary>
 <p class="hint">排除只影响自动扫描。你仍可在文献或文件夹上右键，手动运行 L1–L3。</p>

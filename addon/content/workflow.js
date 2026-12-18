@@ -84,6 +84,26 @@ var LiteratureFlow = (() => {
     }
     return changed;
   }
+  async function reconcilePDFs(){
+    if(!engine?.canRun()||!engine.state.auto||!engine.state.enabledAt)return;
+    const rows=[];
+    for(const lib of Zotero.Libraries.getAll().filter(l=>l.libraryID===Zotero.Libraries.userLibraryID || l.libraryType==='group' && config.allowedGroups.includes(l.groupID))){
+      for(const parent of await Zotero.Items.getAll(lib.libraryID,true,false)){
+        if(!parent?.isRegularItem?.()||parent.deleted||!allowed(parent))continue;
+        const attachments=await Zotero.Items.getAsync(parent.getAttachments());
+        for(const pdf of attachments)if(pdf&&!pdf.deleted&&pdf.attachmentContentType==='application/pdf'&&!C.supplementaryPDF(pdf.getField('title')))rows.push({parent,pdf,scope:scope(parent.libraryID)});
+      }
+    }
+    if(!engine.state.pdfSeen){
+      await engine.serial(async()=>{if(!engine.state.pdfSeen){engine.state.pdfSeen=Object.fromEntries(rows.map(({parent,pdf,scope})=>[scope+'/'+parent.key+'/'+pdf.key,true]));await engine.save();}});
+      return;
+    }
+    for(const {parent,pdf,scope:itemScope} of rows){
+      if(!engine.canRun()||!engine.state.auto)return;
+      if(engine.state.pdfSeen[itemScope+'/'+parent.key+'/'+pdf.key])continue;
+      const snapshot=await get(parent.id);if(snapshot)await engine.observePDF(snapshot,pdf.key);
+    }
+  }
   async function acceptRequests(item){
     if(!engine.canRun()||!item?.writable||item.deleted)return;
     const requests=item.tags.map(tag=>({tag,match:requestPattern.exec(tag)})).filter(x=>x.match);
@@ -326,7 +346,7 @@ var LiteratureFlow = (() => {
     engine.state.device ||= uuid();await engine.recover();
     if(engine.state.role!=='disabled')registerObserver();
     registerMenus();
-    if(engine.canRun()){await reconcileRequests();if(engine.state.auto)await reconcileAuto();}
+    if(engine.canRun()){await reconcileRequests();if(engine.state.auto){await reconcileAuto();await reconcilePDFs();}}
     lastReconcileAt=Date.now();
     schedule();
   }
@@ -339,14 +359,14 @@ var LiteratureFlow = (() => {
         debounce.delete(id);
         try{
           const raw=await Zotero.Items.getAsync(id),items=await normalized(raw?[raw]:[]);
-          for(const item of items){await acceptRequests(item);await engine.observe(item);}
+          for(const item of items){await acceptRequests(item);await engine.observe(item);if(raw?.parentItemID&&raw.attachmentContentType==='application/pdf'&&!raw.deleted&&!C.supplementaryPDF(raw.getField('title')))await engine.observePDF(item,raw.key);}
           for(const t of engine.state.tasks)if(t.status==='waiting' && /^waiting-/.test(t.reason||''))t.nextAt=0;
         }catch{Zotero.debug('[Literature Flow] notifier reconciliation failed');}
       },config.debounceMs));}
     }},['item'],'literature-flow-v1');
   }
   function schedule(){if(stopped)return;timer=setTimeout(async()=>{try{
-    if(Date.now()-lastReconcileAt>=config.reconcileMs){lastReconcileAt=Date.now();await reconcileRequests();await reconcileAuto();}
+    if(Date.now()-lastReconcileAt>=config.reconcileMs){lastReconcileAt=Date.now();await reconcileRequests();await reconcileAuto();await reconcilePDFs();}
     const stepped=await engine.step();
     if(stepped&&engine.canRun())for(const item of await normalized(engine.state.tasks.filter(t=>t.mode==='manual'&&t.status==='completed'&&Object.values(engine.state.remoteRequests||{}).some(r=>r.parent===t.parent&&r.scope===t.scope)).map(t=>t.itemID)))if(item.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);
   }catch{Zotero.debug('[Literature Flow] worker error');}schedule();},config.intervalMs);}
@@ -514,7 +534,7 @@ var LiteratureFlow = (() => {
       await engine.controls({role:values.role});
       if(values.role==='disabled' && observer){Zotero.Notifier.unregisterObserver(observer);observer=null;}else if(values.role!=='disabled')registerObserver();
     },
-    async resume(){automationEpoch++;if(engine.state.role!=='executor')throw new Error('只有 executor 可以执行');await engine.controls({paused:false});await reconcileRequests();await reconcileAuto(true);},
+    async resume(){automationEpoch++;if(engine.state.role!=='executor')throw new Error('只有 executor 可以执行');await engine.controls({paused:false});await reconcileRequests();await reconcileAuto(true);await reconcilePDFs();},
     async pause(){automationEpoch++;await engine.controls({paused:true});for(const c of controllers)c.abort();},
     async startAutomation({activateExecutor=false}={}){
       const epoch=++automationEpoch;
@@ -534,6 +554,7 @@ var LiteratureFlow = (() => {
       await engine.controls({role:'executor',auto:true,paused:false});
       await reconcileRequests();
       await reconcileAuto(true);
+      await reconcilePDFs();
     },
     async enableAuto(){return api.startAutomation();},
     async disableAuto(){automationEpoch++;await engine.controls({auto:false});for(const t of engine.state.tasks)if(t.mode==='automatic' && t.status!=='completed'){t.status='cancelled';t.generation++;t.reason='automation-disabled';}await engine.save();},

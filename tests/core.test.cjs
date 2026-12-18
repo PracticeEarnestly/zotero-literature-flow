@@ -20,6 +20,21 @@ test('A01 baseline and ordinary metadata/note edits never qualify historical fiv
 test('A02 a newly synced item is planned even when its source-device dateAdded predates automation',async()=>{
  const f=fixture(paper({id:2,key:'SYNC0002',extra:'',dateAdded:5000}));await f.e.baseline([]);f.e.state.auto=true;await f.e.observe(f.item);assert.deepEqual(f.e.state.tasks.map(t=>t.stage),['L1']);
 });
+test('adding a new PDF to a historical item queues L1 once and preserves completed results',async()=>{
+ const f=fixture(paper({extra:''}));await f.e.baseline([f.item]);f.e.state.auto=true;f.e.state.pdfSeen={};
+ await f.e.observe(f.item);assert.equal(f.e.state.tasks.length,0);await f.e.observePDF(f.item,'NEWPDF01');await f.e.observePDF(f.item,'NEWPDF01');assert.equal(f.e.state.tasks.length,1);assert.equal(f.e.state.tasks[0].stage,'L1');await f.e.step();assert.equal(f.calls,1);
+ await f.e.observePDF(f.item,'NEWPDF02');assert.equal(f.e.state.tasks.length,1);assert.equal(f.calls,1);
+});
+test('a newly attached PDF revives a user-cancelled L1 once without reviving failed tasks',async()=>{
+ const f=fixture(paper({extra:''}));await f.e.baseline([f.item]);f.e.state.auto=true;f.e.state.pdfSeen={};await f.e.plan(f.item,1,'automatic');const t=f.e.state.tasks[0];await f.e.taskAction([t.id],'cancel');await f.e.observePDF(f.item,'NEWPDF01');assert.equal(t.status,'queued');assert.equal(t.reason,'pdf-added');await f.e.taskAction([t.id],'cancel');await f.e.observePDF(f.item,'NEWPDF01');assert.equal(t.status,'cancelled');
+ t.status='failed';t.reason='output-tags-json';await f.e.observePDF(f.item,'NEWPDF02');assert.equal(t.status,'failed');assert.equal(t.reason,'output-tags-json');
+});
+test('PDF events respect automatic exclusions, conflicts, paused state and supplemental filenames',async()=>{
+ const f=fixture(paper({extra:'rate: 8'}));await f.e.baseline([f.item]);f.e.state.auto=true;f.e.state.pdfSeen={};await f.e.observePDF(f.item,'NEWPDF01');assert.equal(f.e.state.tasks.length,0);
+ f.item.extra='';f.item.autoExcluded={tags:['Skip'],collections:[]};await f.e.observePDF(f.item,'NEWPDF02');assert.equal(f.e.state.tasks.length,0);
+ await f.e.controls({paused:true});await f.e.observePDF(f.item,'NEWPDF03');assert.equal(f.e.state.pdfSeen['user:123/PAPER001/NEWPDF03'],undefined);
+ assert.equal(C.supplementaryPDF('article_supplementary.pdf'),true);assert.equal(C.supplementaryPDF('main article.pdf'),false);
+});
 test('A03 repeated new-item events produce exactly one L1 task and note',async()=>{
  const f=fixture(paper({extra:'',dateAdded:20000}));await f.e.baseline([]);f.e.state.auto=true;await Promise.all([f.e.observe(f.item),f.e.observe(f.item),f.e.observe(f.item)]);await drain(f);assert.equal(f.e.state.tasks.length,1);assert.equal(f.calls,1);assert.equal(f.commits,1);
 });

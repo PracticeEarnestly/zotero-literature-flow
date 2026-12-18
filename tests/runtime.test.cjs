@@ -104,6 +104,15 @@ test('one-click automation preserves its initial history and reconciles a rating
  const after=JSON.parse(r.files.get(statePath));assert.equal(after.enabledAt,before.enabledAt);assert.equal(after.baseline['user:123/PAPER001'].value,5);assert.deepEqual(after.tasks.map(t=>t.stage),['L1','L2','L3']);assert(after.tasks.every(t=>t.status==='cancelled'&&t.reason==='automation-disabled'));assert.equal(r.requests,0);assert.equal(r.saves,0);
  const q=await r.args.api.queue();assert.equal(q.baselineCount,1);assert.equal(q.connectionReady,true);
 });
+test('a PDF attached to an established item triggers L1 without reprocessing an existing PDF',async()=>{
+ const r=runtime();await r.start();await r.configure();await r.args.api.startAutomation();assert.equal((await r.args.api.queue()).tasks.length,0);
+ const pdf={...r.items.get(2),id:4,key:'NEWPDF01'};r.items.set(4,pdf);r.parent.getAttachments=()=>[2,4];runtime.lastObserver.notify('add','item',[4]);
+ const i=r.timers.findIndex(t=>t.ms===2500);assert(i>=0);await r.timers.splice(i,1)[0].fn();const q=await r.args.api.queue();assert.equal(q.tasks.length,2);assert.equal(q.tasks[0].stage,'L1');assert.equal(q.tasks[0].status,'queued');
+});
+test('PDF added while automation is paused is found on resume without scanning all historical items',async()=>{
+ const r=runtime();await r.start();await r.configure();await r.args.api.startAutomation();await r.args.api.pause();const pdf={...r.items.get(2),id:4,key:'NEWPDF01'};r.items.set(4,pdf);r.parent.getAttachments=()=>[2,4];
+ await r.args.api.startAutomation();const q=await r.args.api.queue();assert.equal(q.tasks.length,2);assert.equal(q.tasks[0].stage,'L1');
+});
 test('tag exclusions cancel automatic tasks while manual right-click work remains available',async()=>{
  const r=runtime();await r.start();await r.args.api.configure({role:'executor',baseURL:'http://localhost:9527/v1',model:'test'},'');await r.args.api.startAutomation();
  r.parent.getField=k=>({extra:'rate: 5',title:'Test paper'}[k]||'');await r.args.api.startAutomation();assert.equal((await r.args.api.queue()).tasks.length,3);
