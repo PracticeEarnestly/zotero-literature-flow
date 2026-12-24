@@ -212,3 +212,9 @@ test('consolidation preview reports exact source and duplicate-stage counts with
  const before=r.saves,p=await r.args.api.consolidationPreview(r.args,false);assert.equal(r.saves,before);assert.equal(p.papers,1);assert.equal(p.sources,2);assert.equal(p.duplicateStageGroups,1);assert.deepEqual(plain(p.rows[0].stages),['L2']);
  assert.equal(p.rows[0].selections.length,1);assert.equal(p.rows[0].selections[0].stage,'L2');assert.equal(p.rows[0].selections[0].candidates.length,2);assert.equal(p.rows[0].selections[0].candidates.filter(c=>c.selected).length,1);assert(p.rows[0].selections[0].candidates.every(c=>c.basis));
 });
+
+test('a removed explicitly bound PDF is reported as a missing binding, not missing attachments',async()=>{
+ const r=runtime();await r.start();await r.configure();await r.args.api.bind(r.args,'PDF00001','');
+ const replacement={...r.items.get(2),id:4,key:'PDF00002'};r.items.set(4,replacement);r.parent.getAttachments=()=>[4];
+ const view=await r.args.api.view(r.args,false);assert.equal(view.items[0].input,'review-pdf-binding-missing');assert.equal(r.requests,0);
+});

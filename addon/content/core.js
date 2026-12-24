@@ -268,7 +268,7 @@ var LFCore = (() => {
         if(existing?.status==='cancelled'&&existing.reason==='user'){
           existing.status='queued';existing.reason='pdf-added';existing.mode='automatic';existing.generation++;existing.attempts=0;existing.nextAt=0;delete existing.response;delete existing.cachedOnly;
           await this._plan(item,target(r),'automatic',false,false);
-        }else if(existing?.status==='waiting'&&/^waiting-/.test(existing.reason||'')){existing.nextAt=0;existing.lastCheckedAt=0;}
+        }else if(existing?.status==='waiting'&&/^waiting-/.test(existing.reason||'')){existing.nextAt=0;existing.lastCheckedAt=0;if(existing.reason==='waiting-pdf'){existing.status='queued';existing.reason='pdf-added-recheck';}}
         else if(!existing)await this._plan(item,target(r),'automatic',false,false);
         await this.save();return true;
       });
@@ -320,7 +320,7 @@ var LFCore = (() => {
             t.nextAt=0;t.lastCheckedAt=0;count++;
           }else if(action==='revalidate' && t.status==='failed' && /^output-/.test(t.reason||'') && t.response){
             t.status='queued';t.reason='checking-saved-response';t.cachedOnly=true;t.nextAt=0;count++;
-          }else if(action==='retry' && t.status==='failed'){
+          }else if(action==='retry' && (t.status==='failed'||t.status==='waiting'&&t.reason==='review-source-changed')){
             t.status='queued';t.reason='explicit-retry';t.generation++;t.attempts=0;t.nextAt=0;delete t.response;delete t.cachedOnly;count++;
           }
         }

@@ -222,7 +222,7 @@ var LiteratureFlow = (() => {
     const candidates=!binding && pdfs.length>1 ? await pdfCandidates(pdfs) : [];
     const autoKey=candidates.length ? C.choosePDF(candidates,parent.getField('title'),parent.getField('DOI')) : null;
     const pdf=binding ? pdfs.find(p=>p.key===binding.pdf) : pdfs.length===1 ? pdfs[0] : pdfs.find(p=>p.key===autoKey);
-    if(!pdf)throw new Error(pdfs.length>1 ? 'waiting-main-pdf-selection' : 'waiting-pdf');
+    if(!pdf)throw new Error(binding ? 'review-pdf-binding-missing' : pdfs.length>1 ? 'waiting-main-pdf-selection' : 'waiting-pdf');
     if(candidates.length && guard)await mergeIdenticalPDFs(parent,pdfs,pdf,candidates,guard);
     const path=await pdf.getFilePathAsync();
     if(!path || !await IOUtils.exists(path))throw new Error('waiting-local-pdf');

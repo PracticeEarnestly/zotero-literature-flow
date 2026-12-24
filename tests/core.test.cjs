@@ -251,3 +251,13 @@ test('saved-response checks run before unrelated queued model work',async()=>{
  const f=fixture(),t=await cachedFailure(f);await f.e.taskAction([t.id],'revalidate');
  f.e.state.tasks.unshift({...t,id:'other',parent:'OTHER',cachedOnly:false,response:undefined});await f.e.step();assert.equal(t.status,'completed');assert.equal(f.calls,0);assert.equal(f.commits,1);
 });
+
+test('new PDF changes a stale missing-PDF warning to queued pending actual file check',async()=>{
+ const f=fixture(paper({extra:''}));await f.e.baseline([f.item]);f.e.state.auto=true;f.e.state.pdfSeen={};await f.e.plan(f.item,1,'automatic');const t=f.e.state.tasks[0];t.status='waiting';t.reason='waiting-pdf';t.nextAt=999999;t.lastCheckedAt=500;
+ await f.e.observePDF(f.item,'NEWPDF01');assert.equal(t.status,'queued');assert.equal(t.reason,'pdf-added-recheck');assert.equal(t.nextAt,0);assert.equal(f.calls,0);
+ f.p.input=async()=>{throw Error('waiting-local-pdf');};await f.e.step();assert.equal(t.status,'waiting');assert.equal(t.reason,'waiting-local-pdf');assert.equal(f.calls,0);
+});
+test('source-change review can be explicitly retried without deleting its saved response',async()=>{
+ const f=fixture(paper({extra:''}));await f.e.plan(f.item,1);const t=f.e.state.tasks[0];t.status='waiting';t.reason='review-source-changed';t.response='old-response';f.responses.set('old-response',{text:'original'});const generation=t.generation;
+ assert.equal(await f.e.taskAction([t.id],'retry'),1);assert.equal(t.generation,generation+1);assert.deepEqual(f.responses.get('old-response'),{text:'original'});await f.e.step();assert.equal(t.status,'completed');assert.equal(f.calls,1);assert.equal(f.commits,1);
+});

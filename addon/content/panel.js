@@ -4,7 +4,8 @@ let latest,queueState,queueBusy=false,queueTimer,queueSignature='',automationBus
 const selectedTasks=new Set();
 const make=tag=>document.createElementNS('http://www.w3.org/1999/xhtml',tag);
 const taskLabels={queued:'排队中',running:'正在处理',waiting:'等待中',ready_to_commit:'准备保存',completed:'已完成',failed:'失败',cancelled:'已取消'};
-const reasonLabels={'review-combined-note-format':'综合笔记结构已改变，请先核对','review-note-changed':'笔记同时被修改，已停止写入','review-conflicting-notes':'存在重复或冲突的笔记，请核对','review-prerequisite':'前一级结果需核对，已停止后续生成','output-tags-json':'标签格式无法解析；可先检查已存结果','output-tags-boundary':'标签区块缺失或边界异常；可先检查已存结果','output-missing-sections':'缺少必需章节；可先检查已存结果','checking-saved-response':'正在检查已存结果（不调用模型）','review-saved-response-missing':'已存结果缺失，需核对后重新请求','waiting-pdf':'缺少 PDF','waiting-local-pdf':'PDF 尚未下载','waiting-fulltext-coverage':'全文索引不完整','waiting-fulltext-cache':'尚无全文缓存','waiting-stale-index':'全文索引需更新','waiting-main-pdf-selection':'需选择主文 PDF','waiting-prerequisite':'等待前一级结果','waiting-fulltext-too-long':'全文超出长度限制',paused:'队列已暂停',user:'已由你取消','rating-lowered':'评分降低','automation-disabled':'自动化已关闭','automation-excluded':'符合自动排除规则','explicit-retry':'等待重试'};
+const reasonLabels={'review-combined-note-format':'综合笔记结构已改变，请先核对','review-note-changed':'笔记同时被修改，已停止写入','review-conflicting-notes':'存在重复或冲突的笔记，请核对','review-prerequisite':'前一级结果需核对，已停止后续生成','output-tags-json':'标签格式无法解析；可先检查已存结果','output-tags-boundary':'标签区块缺失或边界异常；可先检查已存结果','output-missing-sections':'缺少必需章节；可先检查已存结果','checking-saved-response':'正在检查已存结果（不调用模型）','review-saved-response-missing':'已存结果缺失，需核对后重新请求','review-source-changed':'全文来源发生变化，核对后可重新请求','review-pdf-binding-missing':'绑定的主文 PDF 已不存在，请重新选择来源','pdf-added-recheck':'已添加 PDF，排队检查文件','waiting-pdf':'条目下缺少 PDF 附件','waiting-local-pdf':'PDF 尚未下载','waiting-fulltext-coverage':'全文索引不完整','waiting-fulltext-cache':'尚无全文缓存','waiting-stale-index':'全文索引需更新','waiting-main-pdf-selection':'需选择主文 PDF','waiting-prerequisite':'等待前一级结果','waiting-fulltext-too-long':'全文超出长度限制',paused:'队列已暂停',user:'已由你取消','rating-lowered':'评分降低','automation-disabled':'自动化已关闭','automation-excluded':'符合自动排除规则','explicit-retry':'等待重试'};
+const retryable=t=>t.status==='failed'||t.status==='waiting'&&t.reason==='review-source-changed';
 const labels={complete:'完成',missing:'缺失',review:'待核对',conflict:'冲突',deleted:'结果已删除'};
 const inputModes={PDF_TEXT:'Zotero PDF 全文',MINERU_TEXT:'MinerU 全文'};
 function inputLabel(input){
@@ -83,12 +84,12 @@ function selectionState(){
   $('cancelTasks').disabled=!selectedTasks.size;
   $('cancelVisibleTasks').disabled=!rows.length;
   $('refreshTasks').disabled=queueState?.paused||queueState?.role!=='executor'||!rows.some(t=>selectedTasks.has(t.id)&&t.status==='waiting'&&/^waiting-/.test(t.reason||''));
-  $('retryTasks').disabled=queueState?.paused||queueState?.role!=='executor'||!rows.some(t=>selectedTasks.has(t.id)&&t.status==='failed');
+  $('retryTasks').disabled=queueState?.paused||queueState?.role!=='executor'||!rows.some(t=>selectedTasks.has(t.id)&&retryable(t));
   $('taskCount').textContent=`当前显示 ${visibleTasks().length} 项 · 已选择 ${selectedTasks.size} 项`;
   $('queueSection').classList.toggle('has-selection',selectedTasks.size>0);
 }
 async function operateTasks(ids,action){
-  if(action==='retry'&&!confirm(`重试 ${ids.length} 个失败任务？可能重新调用模型，已有结果会再次核对。`))return;
+  if(action==='retry'&&!confirm(`重新请求 ${ids.length} 个任务？将使用当前来源调用模型，已有笔记保留。`))return;
   try{const count=await api.taskAction(ids,action);for(const id of ids)selectedTasks.delete(id);queueSignature='';message(`${action==='cancel'?'已取消':action==='refresh'?'已安排重新检查':action==='revalidate'?'已排队检查已存结果（不调用模型）':'已重新排队'} ${count} 个任务。已有笔记保留。`);await refreshQueue();}catch(e){message(e.message||String(e));}
 }
 function renderQueue(){
@@ -100,7 +101,7 @@ function renderQueue(){
     const title=cell(t.title,'task-title-cell'),key=make('span');key.className='task-key';key.textContent=t.parent;title.appendChild(key);cell(t.stage,'task-stage-cell');
     const badge=make('span');badge.className='badge '+t.status;badge.textContent=taskLabels[t.status]||t.status;cell().appendChild(badge);
     cell(t.mode==='automatic'?'自动':'手动');cell(String(t.attempts||0));cell(reasonLabels[t.reason]||t.reason||'—','task-reason-cell');
-    const actions=cell(undefined,'task-actions-cell'),actionGroup=make('div');actionGroup.className='task-actions';for(const action of ['cancel','revalidate','retry']){if(action==='revalidate'&&!t.canRevalidate||action==='retry'&&t.status!=='failed'||action==='cancel'&&['completed','cancelled'].includes(t.status))continue;const b=make('button');b.textContent=action==='cancel'?'取消':action==='revalidate'?'检查结果':'重新请求';b.className='task-action '+(action==='cancel'?'danger':'');b.disabled=action!=='cancel'&&(queueState.paused||queueState.role!=='executor');b.addEventListener('click',async()=>{b.disabled=true;await operateTasks([t.id],action);b.disabled=false;});actionGroup.appendChild(b);}if(actionGroup.childNodes.length)actions.appendChild(actionGroup);else actions.textContent='—';
+    const actions=cell(undefined,'task-actions-cell'),actionGroup=make('div');actionGroup.className='task-actions';for(const action of ['cancel','revalidate','retry']){if(action==='revalidate'&&!t.canRevalidate||action==='retry'&&!retryable(t)||action==='cancel'&&['completed','cancelled'].includes(t.status))continue;const b=make('button');b.textContent=action==='cancel'?'取消':action==='revalidate'?'检查结果':'重新请求';b.className='task-action '+(action==='cancel'?'danger':'');b.disabled=action!=='cancel'&&(queueState.paused||queueState.role!=='executor');b.addEventListener('click',async()=>{b.disabled=true;await operateTasks([t.id],action);b.disabled=false;});actionGroup.appendChild(b);}if(actionGroup.childNodes.length)actions.appendChild(actionGroup);else actions.textContent='—';
     $('tasks').appendChild(tr);
   }
 }
@@ -145,7 +146,7 @@ $('queueRefresh').addEventListener('click',()=>refreshQueue().catch(e=>message(e
 $('cancelTasks').addEventListener('click',()=>operateTasks([...selectedTasks],'cancel'));
 $('cancelVisibleTasks').addEventListener('click',()=>{const ids=visibleTasks().filter(t=>!['completed','cancelled'].includes(t.status)).map(t=>t.id);if(ids.length&&confirm(`取消当前显示的 ${ids.length} 个未完成任务？已有笔记和任务记录会保留。`))operateTasks(ids,'cancel');});
 $('refreshTasks').addEventListener('click',()=>operateTasks((queueState?.tasks||[]).filter(t=>selectedTasks.has(t.id)&&t.status==='waiting'&&/^waiting-/.test(t.reason||'')).map(t=>t.id),'refresh'));
-$('retryTasks').addEventListener('click',()=>operateTasks((queueState?.tasks||[]).filter(t=>selectedTasks.has(t.id)&&t.status==='failed').map(t=>t.id),'retry'));
+$('retryTasks').addEventListener('click',()=>operateTasks((queueState?.tasks||[]).filter(t=>selectedTasks.has(t.id)&&retryable(t)).map(t=>t.id),'retry'));
 function button(id,fn){$(id).addEventListener('click',async()=>{const el=$(id);el.disabled=true;try{await fn();await refresh();}catch(e){message(e.message||String(e));}finally{el.disabled=false;}});}
 function preview(action){
   const level=Number($('level').value);
