@@ -218,11 +218,14 @@ var LiteratureFlow = (() => {
   async function input(item,stage,contract,guard) {
     const parent=await Zotero.Items.getAsync(item.id),atts=await Zotero.Items.getAsync(parent.getAttachments());
     const binding=config.bindings[item.scope+'/'+item.key];
-    const pdfs=atts.filter(a=>a.attachmentContentType==='application/pdf' && !a.deleted);
+    const allPdfs=atts.filter(a=>a.attachmentContentType==='application/pdf' && !a.deleted);
+    // A linked URL is a web link, not a downloaded PDF file. Keep it in
+    // Zotero, but do not let it compete with file-based attachments.
+    const pdfs=binding ? allPdfs : allPdfs.filter(a=>a.attachmentLinkMode!==(Zotero.Attachments?.LINK_MODE_LINKED_URL ?? 3));
     const candidates=!binding && pdfs.length>1 ? await pdfCandidates(pdfs) : [];
     const autoKey=candidates.length ? C.choosePDF(candidates,parent.getField('title'),parent.getField('DOI')) : null;
     const pdf=binding ? pdfs.find(p=>p.key===binding.pdf) : pdfs.length===1 ? pdfs[0] : pdfs.find(p=>p.key===autoKey);
-    if(!pdf)throw new Error(binding ? 'review-pdf-binding-missing' : pdfs.length>1 ? 'waiting-main-pdf-selection' : 'waiting-pdf');
+    if(!pdf)throw new Error(binding ? 'review-pdf-binding-missing' : pdfs.length>1 ? 'waiting-main-pdf-selection' : allPdfs.length ? 'waiting-local-pdf' : 'waiting-pdf');
     if(candidates.length && guard)await mergeIdenticalPDFs(parent,pdfs,pdf,candidates,guard);
     const path=await pdf.getFilePathAsync();
     if(!path || !await IOUtils.exists(path))throw new Error('waiting-local-pdf');

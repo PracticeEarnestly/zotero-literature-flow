@@ -218,3 +218,14 @@ test('a removed explicitly bound PDF is reported as a missing binding, not missi
  const replacement={...r.items.get(2),id:4,key:'PDF00002'};r.items.set(4,replacement);r.parent.getAttachments=()=>[4];
  const view=await r.args.api.view(r.args,false);assert.equal(view.items[0].input,'review-pdf-binding-missing');assert.equal(r.requests,0);
 });
+
+test('a PDF web link does not block choosing a local PDF and remains untouched',async()=>{
+ const r=runtime(),linked={...r.items.get(2),id:4,key:'WEBPDF01',attachmentLinkMode:3,getFilePathAsync:async()=>false};r.items.set(4,linked);r.parent.getAttachments=()=>[2,4];
+ await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();
+ assert.equal(r.requests,1);assert.equal(r.commits,1);assert.equal(linked.deleted,false);assert.equal(r.parent.getAttachments().length,2);
+});
+test('a PDF web link alone waits for a local file without requesting inference',async()=>{
+ const r=runtime(),linked={...r.items.get(2),id:4,key:'WEBPDF01',attachmentLinkMode:3,getFilePathAsync:async()=>false};r.items.set(4,linked);r.parent.getAttachments=()=>[4];
+ await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();
+ const q=await r.args.api.queue();assert.equal(q.tasks[0].reason,'waiting-local-pdf');assert.equal(r.requests,0);assert.equal(linked.deleted,false);
+});
