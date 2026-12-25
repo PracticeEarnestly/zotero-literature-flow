@@ -1,0 +1,698 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+var LiteratureFlow = (() => {
+  const C=LFCore, N=LFNotes, PREF='extensions.zotero.literatureFlowV1.config', LOGIN='chrome://literature-flow';
+  let engine,pack,dir,config,observer,timer,stopped=false,writeChain=Promise.resolve(),automationEpoch=0,lastReconcileAt=0;
+  const debounce=new Map(),menuIDs=[],panels=new Set(),controllers=new Set(),fulltextAttempts=new Map(),mineruPreviews=new Map();
+  const defaults={baseURL:'',model:'Qwen3.6-27B-AWQ-Hermes-256K',allowedGroups:[],excludedTags:[],excludedCollectionKeys:[],debounceMs:2500,intervalMs:5000,reconcileMs:300000,fulltextRetryMs:900000,bindings:{}};
+  const isFilePDF=a=>!!a&&!a.deleted&&a.attachmentContentType==='application/pdf'&&a.attachmentLinkMode!==(Zotero.Attachments?.LINK_MODE_LINKED_URL??3)&&!C.supplementaryPDF(a.getField('title'));
+  const requestPattern=/^LF:Request:L([123]):([0-9a-f-]{36})$/i;
+  const remoteStatusPattern=/^LF:Remote:L([123]):([0-9a-f-]{36}):(queued|running|waiting|failed|review)$/i;
+  const uuid=()=>Services.uuid.generateUUID().toString().replace(/[{}]/g,'');
+  const hash=text=>{
+    const bytes=new TextEncoder().encode(text),h=Components.classes['@mozilla.org/security/hash;1'].createInstance(Components.interfaces.nsICryptoHash);
+    h.init(h.SHA256);h.update(bytes,bytes.length);return Array.from(h.finish(false),c=>c.charCodeAt(0).toString(16).padStart(2,'0')).join('');
+  };
+  async function atomic(path,value) {await IOUtils.writeUTF8(path,JSON.stringify(value,null,2),{tmpPath:path+'.tmp'});}
+  async function read(path) {try{return JSON.parse(await IOUtils.readUTF8(path));}catch(e){if(await IOUtils.exists(path))throw new Error('review-corrupt-local-state');return null;}}
+  function scope(libraryID) {
+    const lib=Zotero.Libraries.get(libraryID);
+    if(lib.libraryType==='group')return 'group:'+lib.groupID;
+    return Zotero.Users.getCurrentUserID() ? 'user:'+Zotero.Users.getCurrentUserID() : 'local:'+engine.state.device;
+  }
+  function allowed(item) {
+    const lib=Zotero.Libraries.get(item.libraryID);
+    return !!lib?.editable && (item.libraryID===Zotero.Libraries.userLibraryID || lib.libraryType==='group' && config.allowedGroups.includes(lib.groupID));
+  }
+  const cleanTags=values=>[...new Map((Array.isArray(values)?values:[]).map(value=>String(value||'').trim()).filter(Boolean).map(value=>[value.toLocaleLowerCase(),value])).values()];
+  const cleanCollectionKeys=values=>[...new Set((Array.isArray(values)?values:[]).map(value=>String(value||'').trim()).filter(value=>/^\d+:[A-Z0-9]+$/i.test(value)))];
+  const collectionIdentity=collection=>collection?.libraryID&&collection?.key ? collection.libraryID+':'+collection.key : null;
+  function collectionFromIdentity(identity){
+    const match=/^(\d+):([A-Z0-9]+)$/i.exec(identity||'');
+    return match ? Zotero.Collections.getByLibraryAndKey?.(Number(match[1]),match[2]) || null : null;
+  }
+  function collectionParent(collection){
+    if(collection?.parentID)return Zotero.Collections.get(collection.parentID);
+    return collection?.parentKey ? Zotero.Collections.getByLibraryAndKey?.(collection.libraryID,collection.parentKey) || null : null;
+  }
+  function collectionPath(collection){
+    const names=[],seen=new Set();
+    while(collection&&!seen.has(collection.id)){seen.add(collection.id);names.unshift(collection.name||collection.key);collection=collectionParent(collection);}
+    return names.join(' / ');
+  }
+  function collectionLineage(item){
+    const identities=new Set();
+    for(const id of item.getCollections?.()||[]){let collection=Zotero.Collections.get(id),seen=new Set();while(collection&&!seen.has(collection.id)){seen.add(collection.id);const identity=collectionIdentity(collection);if(identity)identities.add(identity);collection=collectionParent(collection);}}
+    return identities;
+  }
+  function autoExclusion(item,tags){
+    const excludedTags=new Set(config.excludedTags.map(value=>value.toLocaleLowerCase())),tagHits=tags.filter(tag=>excludedTags.has(String(tag).toLocaleLowerCase()));
+    const collectionHits=[...collectionLineage(item)].filter(identity=>config.excludedCollectionKeys.includes(identity));
+    return tagHits.length||collectionHits.length ? {tags:tagHits,collections:collectionHits} : null;
+  }
+  function saveConfig(){Zotero.Prefs.set(PREF,JSON.stringify(config),true);}
+  async function get(id) {
+    const item=await Zotero.Items.getAsync(id);
+    if(!item?.isRegularItem?.())return null;
+    const notes=[],itemScope=scope(item.libraryID),registry=engine.state.noteRecords?.[itemScope+'/'+item.key];
+    for(const nid of item.getNotes()) {const n=await Zotero.Items.getAsync(nid);if(n && !n.deleted){const snapshot={key:n.key,id:n.id,html:n.getNote(),tags:n.getTags().map(t=>t.tag),dateAdded:n.dateAdded,dateModified:n.dateModified};if(snapshot.tags.includes('LF:Combined')){const embedded=C.records(snapshot);snapshot.records=embedded.length?embedded:registry?.noteKey===snapshot.key?registry.records:N.inferRecords(snapshot,item.key,itemScope,pack.id);}notes.push(snapshot);}}
+    const tags=item.getTags().map(t=>t.tag);
+    return {id:item.id,key:item.key,scope:itemScope,libraryID:item.libraryID,title:item.getField('title'),extra:item.getField('extra'),tags,authors:item.getCreators().map(c=>c.name||[c.firstName,c.lastName].filter(Boolean).join(' ')).join(', '),dateAdded:Date.parse(item.dateAdded.replace(' ','T')+'Z'),deleted:item.deleted,writable:allowed(item),autoExcluded:autoExclusion(item,tags),notes};
+  }
+  async function normalized(items) {
+    const ids=new Set();
+    for(let i of items) {
+      if(typeof i==='number')i=await Zotero.Items.getAsync(i);
+      if(i?.parentItemID)i=await Zotero.Items.getAsync(i.parentItemID);
+      if(i?.isRegularItem?.())ids.add(i.id);
+    }
+    return (await Promise.all([...ids].map(get))).filter(Boolean);
+  }
+  async function allItems() {
+    const libs=Zotero.Libraries.getAll().filter(l=>l.libraryID===Zotero.Libraries.userLibraryID || l.libraryType==='group' && config.allowedGroups.includes(l.groupID));
+    const result=[];
+    for(const lib of libs)result.push(...await normalized(await Zotero.Items.getAll(lib.libraryID,true,false)));
+    return result;
+  }
+  async function reconcileAuto(force=false) {
+    if(!engine?.canRun() || !engine.state.auto || !engine.state.enabledAt)return 0;
+    const libs=Zotero.Libraries.getAll().filter(l=>l.libraryID===Zotero.Libraries.userLibraryID || l.libraryType==='group' && config.allowedGroups.includes(l.groupID));
+    let changed=0;
+    for(const lib of libs)for(const item of await Zotero.Items.getAll(lib.libraryID,true,false)){
+      if(!item?.isRegularItem?.() || item.deleted || !allowed(item))continue;
+      const itemScope=scope(item.libraryID),tags=item.getTags().map(t=>t.tag),k=itemScope+'/'+item.key,r=C.rating(item.getField('extra'),tags,engine.state.tagAdapter),old=engine.state.baseline[k];
+      const exclusion=autoExclusion(item,tags),needsExclusionUpdate=exclusion ? engine.state.tasks.some(t=>t.parent===item.key&&t.scope===itemScope&&t.mode==='automatic'&&!['completed','cancelled'].includes(t.status)) : engine.state.tasks.some(t=>t.parent===item.key&&t.scope===itemScope&&t.mode==='automatic'&&t.status==='cancelled'&&t.reason==='automation-excluded');
+      if(!force && !needsExclusionUpdate && old && old.value===r.value && old.status===r.status)continue;
+      const snapshot=await get(item.id);if(snapshot){await engine.observe(snapshot);changed++;}
+    }
+    return changed;
+  }
+  async function reconcilePDFs(){
+    if(!engine?.canRun()||!engine.state.auto||!engine.state.enabledAt)return;
+    const rows=[];
+    for(const lib of Zotero.Libraries.getAll().filter(l=>l.libraryID===Zotero.Libraries.userLibraryID || l.libraryType==='group' && config.allowedGroups.includes(l.groupID))){
+      for(const parent of await Zotero.Items.getAll(lib.libraryID,true,false)){
+        if(!parent?.isRegularItem?.()||parent.deleted||!allowed(parent))continue;
+        const attachments=await Zotero.Items.getAsync(parent.getAttachments());
+        for(const pdf of attachments)if(isFilePDF(pdf))rows.push({parent,pdf,scope:scope(parent.libraryID)});
+      }
+    }
+    if(!engine.state.pdfSeen){
+      await engine.serial(async()=>{if(!engine.state.pdfSeen){engine.state.pdfSeen=Object.fromEntries(rows.map(({parent,pdf,scope})=>[scope+'/'+parent.key+'/'+pdf.key,true]));await engine.save();}});
+      return;
+    }
+    for(const {parent,pdf,scope:itemScope} of rows){
+      if(!engine.canRun()||!engine.state.auto)return;
+      if(engine.state.pdfSeen[itemScope+'/'+parent.key+'/'+pdf.key])continue;
+      const snapshot=await get(parent.id);if(snapshot)await engine.observePDF(snapshot,pdf.key);
+    }
+  }
+  function remoteProgress(item){
+    const status=item.tags.map(tag=>remoteStatusPattern.exec(tag)).filter(Boolean);
+    return item.tags.map(tag=>requestPattern.exec(tag)).filter(Boolean).map(match=>{const found=status.filter(s=>s[1]===match[1]&&s[2].toLowerCase()===match[2].toLowerCase());return {level:Number(match[1]),state:found.length>1?'syncing':found[0]?.[3]?.toLowerCase()||'submitted'};});
+  }
+  async function writeRemoteStatus(item,tag,level,receipt,state){
+    const parent=await Zotero.Items.getAsync(item.id);if(!parent||parent.deleted||!parent.hasTag(tag)||!allowed(parent))return;
+    const existing=parent.getTags().map(t=>t.tag).filter(t=>{const m=remoteStatusPattern.exec(t);return m&&m[2].toLowerCase()===receipt;});
+    const wanted=state?'LF:Remote:L'+level+':'+receipt+':'+state:null;
+    if(existing.length===(wanted?1:0)&&(!wanted||existing[0]===wanted))return;
+    await Zotero.DB.executeTransaction(async()=>{const current=await Zotero.Items.getAsync(item.id);if(!current||current.deleted||!allowed(current)||!current.hasTag(tag))return;
+      for(const old of current.getTags().map(t=>t.tag)){const m=remoteStatusPattern.exec(old);if(m&&m[2].toLowerCase()===receipt)current.removeTag(old);}
+      if(wanted)current.addTag(wanted);await current.save();
+    });
+  }
+  async function acceptRequests(item){
+    if(!engine.canRun()||!item?.writable||item.deleted)return;
+    const requests=item.tags.map(tag=>({tag,match:requestPattern.exec(tag)})).filter(x=>x.match);
+    for(const {tag,match} of requests){
+      const level=Number(match[1]),receipt=match[2].toLowerCase(),stages=C.stages.slice(0,level);
+      const states=C.inspect(item,pack,engine.state.tasks);
+      if(stages.every(stage=>states[stage].state==='complete')){
+        const parent=await Zotero.Items.getAsync(item.id);
+        if(parent?.hasTag(tag))await Zotero.DB.executeTransaction(async()=>{const current=await Zotero.Items.getAsync(item.id);if(current?.hasTag(tag)){current.removeTag(tag);for(const old of current.getTags().map(t=>t.tag)){const m=remoteStatusPattern.exec(old);if(m&&m[2].toLowerCase()===receipt)current.removeTag(old);}await current.save();}});
+        continue;
+      }
+      if(stages.some(stage=>['review','conflict','deleted'].includes(states[stage].state))){await writeRemoteStatus(item,tag,level,receipt,'review');continue;}
+      if(!engine.state.remoteRequests?.[receipt]){
+        await engine.plan(item,level,'manual');
+        engine.state.remoteRequests||={};engine.state.remoteRequests[receipt]={scope:item.scope,parent:item.key,level,tag,at:Date.now()};
+        await engine.save();
+      }
+      const tasks=engine.state.tasks.filter(t=>t.scope===item.scope&&t.parent===item.key&&stages.includes(t.stage)&&!['completed','cancelled'].includes(t.status));
+      const cancelled=engine.state.tasks.some(t=>t.scope===item.scope&&t.parent===item.key&&stages.includes(t.stage)&&t.status==='cancelled'&&t.reason==='user');
+      const state=!tasks.length&&cancelled?'review':tasks.some(t=>t.status==='failed')?'failed':tasks.some(t=>t.status==='waiting'&&/^review-/.test(t.reason||''))?'review':tasks.some(t=>t.status==='waiting'&&t.reason!=='waiting-prerequisite')?'waiting':tasks.some(t=>['running','ready_to_commit'].includes(t.status))?'running':'queued';
+      await writeRemoteStatus(item,tag,level,receipt,state);
+    }
+  }
+  async function reconcileRequests(){
+    if(!engine?.canRun())return;
+    for(const item of await allItems())if(item.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);
+  }
+  async function applyExclusionRules(){
+    const items=await allItems();let cancelled=0;
+    await engine.serial(async()=>{
+      for(const item of items)if(item.autoExcluded)for(const task of engine.state.tasks){
+        if(task.parent===item.key&&task.scope===item.scope&&task.mode==='automatic'&&!['completed','cancelled'].includes(task.status)){task.generation++;task.status='cancelled';task.reason='automation-excluded';delete task.response;cancelled++;}
+      }
+      await engine.save();
+    });
+    if(engine.canRun()&&engine.state.auto)await reconcileAuto(true);
+    return {items:items.length,cancelled};
+  }
+  async function fulltextSource(pdf,path,stat) {
+    const row=await Zotero.Fulltext.getPages(pdf.id);
+    const stats=row ? {indexedPages:row.indexedPages,total:row.total} : null;
+    if(!stats || !stats.total || stats.indexedPages!==stats.total)return {reason:'waiting-fulltext-coverage'};
+    const cache=Zotero.Fulltext.getItemCacheFile(pdf).path;
+    if(!await IOUtils.exists(cache))return {reason:'waiting-fulltext-cache'};
+    const cacheStat=await IOUtils.stat(cache);
+    if(cacheStat.lastModified < stat.lastModified)return {reason:'waiting-stale-index'};
+    return {cache,stats};
+  }
+  async function ensureFulltext(pdf,path,stat) {
+    let source=await fulltextSource(pdf,path,stat);
+    if(!source.reason)return source;
+    const signature=[stat.size,stat.lastModified].join(':'),previous=fulltextAttempts.get(pdf.id),now=Date.now();
+    if(!previous || previous.signature!==signature || now-previous.at>=config.fulltextRetryMs){
+      fulltextAttempts.set(pdf.id,{signature,at:now});
+      try{await Zotero.Fulltext.indexItems([pdf.id],{complete:true});}
+      catch(e){Zotero.debug('[Literature Flow] full-text indexing failed for '+pdf.id+': '+e);}
+      source=await fulltextSource(pdf,path,stat);
+    }
+    return source;
+  }
+  async function pdfDigest(path){const bytes=await IOUtils.read(path),h=Components.classes['@mozilla.org/security/hash;1'].createInstance(Components.interfaces.nsICryptoHash);h.init(h.SHA256);h.update(bytes,bytes.length);return Array.from(h.finish(false),c=>c.charCodeAt(0).toString(16).padStart(2,'0')).join('');}
+  async function pdfCandidates(pdfs) {
+    const candidates=[];
+    for(const pdf of pdfs){
+      const path=await pdf.getFilePathAsync(),available=!!path&&await IOUtils.exists(path);
+      const row={key:pdf.key,name:pdf.getField('title')||'',available,path};
+      if(available){
+        const stat=await IOUtils.stat(path);row.stat=stat;
+        if(stat.size<=64*1024*1024)row.sha256=await pdfDigest(path);
+        const source=await ensureFulltext(pdf,path,stat);if(!source.reason)row.text=await IOUtils.readUTF8(source.cache);
+      }
+      candidates.push(row);
+    }
+    return candidates;
+  }
+  function readZipEntry(reader,name,max){
+    if(!reader.hasEntry(name))throw new Error('缓存缺少 '+name);
+    const entry=reader.getEntry(name);if(!Number.isFinite(entry.realSize)||entry.realSize<0||entry.realSize>max)throw new Error('缓存条目过大或无法确认大小');
+    const input=reader.getInputStream(name),converter=Components.classes['@mozilla.org/intl/converter-input-stream;1'].createInstance(Components.interfaces.nsIConverterInputStream);let out='',chunk={};
+    try{converter.init(input,'UTF-8',0,0);while(converter.readString(65536,chunk)!==0){out+=chunk.value;if(out.length>max)throw new Error('缓存条目过大');}return out;}finally{try{converter.close();}catch{}}
+  }
+  async function inspectMinerU(parent,pdf,zip){
+    if(!parent||!pdf||!zip||parent.deleted||pdf.deleted||zip.deleted||!allowed(parent)||pdf.parentItemID!==parent.id||zip.parentItemID!==parent.id||pdf.attachmentContentType!=='application/pdf'||zip.attachmentContentType!=='application/zip')throw new Error('请在同一文献下选择 PDF 和 MinerU ZIP');
+    const pp=await pdf.getFilePathAsync(),zp=await zip.getFilePathAsync();if(!pp||!zp||!await IOUtils.exists(pp)||!await IOUtils.exists(zp))throw new Error('PDF 或缓存尚未下载');
+    const ps=await IOUtils.stat(pp),zs=await IOUtils.stat(zp);if(ps.size>64*1024*1024||zs.size>64*1024*1024)throw new Error('文件过大，暂不能安全检查缓存');
+    const file=Components.classes['@mozilla.org/file/local;1'].createInstance(Components.interfaces.nsIFile);file.initWithPath(zp);
+    const reader=Components.classes['@mozilla.org/libjar/zip-reader;1'].createInstance(Components.interfaces.nsIZipReader);let source,manifest,content,text;
+    try{reader.open(file);source=JSON.parse(readZipEntry(reader,'_llm_source.json',65536));manifest=JSON.parse(readZipEntry(reader,'manifest.json',1048576));content=JSON.parse(readZipEntry(reader,'content_list.json',20*1048576));text=readZipEntry(reader,'full.md',10*1048576);}catch(e){throw new Error('无法检查 MinerU 缓存：'+(e.message||'格式错误'));}finally{try{reader.close();}catch{}}
+    const coverage=C.validateMinerUCache(source,manifest,content,parent.key,pdf.key);if(!text.trim())throw new Error('缓存全文为空');
+    let pdfPages=null;try{const pages=await Zotero.Fulltext.getPages(pdf.id);if(Number.isInteger(pages?.total)&&pages.total>0)pdfPages=pages.total;}catch{}
+    if(pdfPages&&pdfPages!==coverage.total)throw new Error('缓存页数与 PDF 页数不一致，请人工核对');
+    return {text,total:coverage.total,pages:coverage.pages,missingCount:coverage.missingCount,missingPages:coverage.missingPages,pdfPages,pdfHash:await pdfDigest(pp),zipHash:await pdfDigest(zp),sourceFilename:typeof source.sourceFilename==='string'?source.sourceFilename.slice(0,200):'',parsedAt:typeof source.parsedAt==='string'?source.parsedAt.slice(0,80):'',pdfModified:ps.lastModified};
+  }
+  async function mergeIdenticalPDFs(parent,pdfs,selected,candidates,guard){
+    if(!guard || !guard() || !Zotero.Reader?._readers || Zotero.Sync?.Runner?.syncInProgress)return;
+    const chosen=candidates.find(c=>c.key===selected.key);if(!chosen?.sha256)return;
+    for(const from of pdfs){
+      const candidate=candidates.find(c=>c.key===from.key);
+      if(from.key===selected.key || !candidate?.sha256)continue;
+      const identical=candidate.sha256===chosen.sha256;
+      const accepted=!identical && C.acceptedVersionOf(candidate,chosen,parent.getField('title'),parent.getField('DOI'));
+      if(!identical && !accepted)continue;
+      try{
+        if(!guard() || parent.deleted || from.deleted || selected.deleted || from.parentItemID!==parent.id || selected.parentItemID!==parent.id)continue;
+        if(Zotero.Reader._readers.some(r=>r.itemID===from.id||r.itemID===selected.id))continue;
+        if(!from.isImportedAttachment?.() || !selected.isImportedAttachment?.() || typeof from.getAnnotations!=='function' || typeof Zotero.Items.moveChildItems!=='function')continue;
+        if(identical && (!Zotero.Relations?.replacedItemPredicate || typeof Zotero.URI?.getItemURI!=='function' || typeof selected.getRelationsByPredicate!=='function' || selected.getRelationsByPredicate(Zotero.Relations.replacedItemPredicate).length))continue;
+        if(from.getNote?.() || from.getTags?.().length || Object.keys(from.getRelations?.()||{}).length)continue;
+        const notes=await Zotero.Items.getAsync(parent.getNotes(true));if(notes.some(n=>n?.getNote?.().includes(from.key)))continue;
+        const annotations=from.getAnnotations(true);if(annotations.some(a=>a.annotationIsExternal || typeof a.toJSON!=='function'))continue;
+        if(typeof Zotero.DB.valueQueryAsync!=='function' || await Zotero.DB.valueQueryAsync('SELECT COUNT(*) FROM itemNotes WHERE note LIKE ?', ['%'+from.key+'%']))continue;
+        const other=await Zotero.Items.getAsync(parent.getAttachments());if(other.some(a=>a.id!==from.id && (a.getField?.('title')||'').includes(from.key)))continue;
+        if(accepted){
+          if(annotations.length || typeof from.hasEmbeddedAnnotations!=='function' || await from.hasEmbeddedAnnotations())continue;
+        }
+        const backup=PathUtils.join(dir,'pdf-backups',uuid());await IOUtils.makeDirectory(backup,{ignoreExisting:false,permissions:0o700});
+        const backupFile=PathUtils.join(backup,'original.pdf'),snapshot=JSON.stringify(annotations.map(a=>a.toJSON()));
+        await IOUtils.copy(candidate.path,backupFile,{noOverwrite:true});
+        if(await pdfDigest(backupFile)!==candidate.sha256)throw new Error('PDF backup verification failed');
+        await atomic(PathUtils.join(backup,'manifest.json'),{parent:parent.key,source:from.key,target:selected.key,kind:identical?'identical':'accepted-version',sha256:candidate.sha256,annotations:JSON.parse(snapshot),at:new Date().toISOString()});
+        if(!guard() || Zotero.Sync?.Runner?.syncInProgress || Zotero.Reader._readers.some(r=>r.itemID===from.id||r.itemID===selected.id))continue;
+        if(await pdfDigest(candidate.path)!==candidate.sha256 || await pdfDigest(chosen.path)!==chosen.sha256)continue;
+        await Zotero.DB.executeTransaction(async()=>{
+          if(!guard() || from.deleted || selected.deleted || from.parentItemID!==parent.id || selected.parentItemID!==parent.id || JSON.stringify(from.getAnnotations(true).map(a=>a.toJSON()))!==snapshot)throw new Error('PDF or annotations changed during merge');
+          if(identical){
+            await Zotero.Items.moveChildItems(from,selected,{includeTrashed:true});
+            if(annotations.some(a=>a.parentItemID!==selected.id))throw new Error('Annotation transfer failed');
+            selected.addRelation(Zotero.Relations.replacedItemPredicate,Zotero.URI.getItemURI(from));await selected.save();
+          }
+          from.deleted=true;await from.save();
+        });
+      }catch(e){Zotero.debug('[Literature Flow] duplicate PDF cleanup skipped: '+e);}
+    }
+  }
+  async function input(item,stage,contract,guard) {
+    const parent=await Zotero.Items.getAsync(item.id),atts=await Zotero.Items.getAsync(parent.getAttachments());
+    const binding=config.bindings[item.scope+'/'+item.key];
+    const allPdfs=atts.filter(a=>a.attachmentContentType==='application/pdf' && !a.deleted);
+    // A linked URL is a web link, not a downloaded PDF file. Keep it in
+    // Zotero, but do not let it compete with file-based attachments.
+    const pdfs=binding ? allPdfs : allPdfs.filter(a=>a.attachmentLinkMode!==(Zotero.Attachments?.LINK_MODE_LINKED_URL ?? 3));
+    const candidates=!binding && pdfs.length>1 ? await pdfCandidates(pdfs) : [];
+    const autoKey=candidates.length ? C.choosePDF(candidates,parent.getField('title'),parent.getField('DOI')) : null;
+    const pdf=binding ? pdfs.find(p=>p.key===binding.pdf) : pdfs.length===1 ? pdfs[0] : pdfs.find(p=>p.key===autoKey);
+    if(!pdf)throw new Error(binding ? 'review-pdf-binding-missing' : pdfs.length>1 ? 'waiting-main-pdf-selection' : allPdfs.length ? 'waiting-local-pdf' : 'waiting-pdf');
+    if(candidates.length && guard)await mergeIdenticalPDFs(parent,pdfs,pdf,candidates,guard);
+    const path=await pdf.getFilePathAsync();
+    if(!path || !await IOUtils.exists(path))throw new Error('waiting-local-pdf');
+    const st=await IOUtils.stat(path);
+    if(binding?.markdown) {
+      const md=atts.find(a=>a.key===binding.markdown);
+      const mp=await md?.getFilePathAsync();
+      if(!mp || !await IOUtils.exists(mp))throw new Error('waiting-local-markdown');
+      if(!/\.(md|markdown|html?)$/i.test(mp))throw new Error('review-markdown-type');
+      const raw=await IOUtils.readUTF8(mp),text=/\.html?$/i.test(mp) ? C.visible(raw) : raw;
+      // Binding explicitly confirms the main PDF correspondence; file replacement invalidates it.
+      if(binding.pdfSize!==st.size || binding.pdfModified!==st.lastModified || binding.markdownHash!==hash(raw))throw new Error('review-binding-source-changed');
+      return {text,hash:hash(text),mode:'MINERU_TEXT',complete:true,pdfKey:pdf.key,attachmentKey:md.key,coverage:'user-confirmed',imagesSent:0};
+    }
+    // Zotero DB rows are proxies; never persist or JSON-serialize the row itself.
+    // Request a complete native index once per file revision before leaving the
+    // task waiting. This closes the gap between attachment sync and L1 input.
+    const source=await ensureFulltext(pdf,path,st);
+    if(source.reason)throw new Error(source.reason);
+    const text=await IOUtils.readUTF8(source.cache);
+    return {text,hash:hash(text+'|'+pdf.key+'|'+st.size+'|'+st.lastModified),mode:'PDF_TEXT',complete:!!text.trim(),pdfKey:pdf.key,pdfSelection:autoKey?'automatic':binding?'bound':'single',coverage:source.stats,imagesSent:0};
+  }
+  function endpoint(base) {
+    const url=Services.io.newURI(base.trim());
+    if(!['http','https'].includes(url.scheme) || !url.host || url.host==='0.0.0.0' || url.userPass || /[?#]/.test(base))throw new Error('review-endpoint');
+    return base.trim().replace(/\/+$/,'').replace(/\/chat\/completions$/,'');
+  }
+  async function key() {return (await Services.logins.findLogins(LOGIN,null,'Literature Flow'))[0]?.password || '';}
+  async function setKey(value) {
+    const old=await Services.logins.findLogins(LOGIN,null,'Literature Flow');
+    for(const login of old)Services.logins.removeLogin(login);
+    if(value){const l=Components.classes['@mozilla.org/login-manager/loginInfo;1'].createInstance(Components.interfaces.nsILoginInfo);l.init(LOGIN,null,'Literature Flow','api',value,'','');await Services.logins.addLoginAsync(l);}
+  }
+  async function http(path,body,timeout=pack.timeoutMs) {
+    const base=endpoint(config.baseURL),token=await key(),ac=new AbortController();controllers.add(ac);
+    const timeoutID=setTimeout(()=>ac.abort(),timeout);
+    try {
+      const r=await fetch(base+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(token ? {Authorization:'Bearer '+token} : {})},body:body?JSON.stringify(body):undefined,signal:ac.signal,redirect:'error'});
+      if(!r.ok)throw Object.assign(new Error('http-'+r.status),{code:'http-'+r.status});
+      try{return await r.json();}catch{throw new Error('output-invalid-json');}
+    }catch(e){if(/^(http-|output-)/.test(e.message))throw e;throw new Error('network-request-failed');}
+    finally{clearTimeout(timeoutID);controllers.delete(ac);}
+  }
+  async function request(item,stage,source,contract) {
+    if(!config.model.trim())throw new Error('review-model-empty');
+    const prompt=contract.stages[stage].prompt.replace(/\{\{title\}\}/g,()=>item.title).replace(/\{\{authors\}\}/g,()=>item.authors);
+    const data=await http('/chat/completions',{model:config.model,...contract.parameters,messages:[{role:'system',content:contract.system},{role:'user',content:prompt+'\n\n<Paper>\n'+source.text+'\n</Paper>'}]});
+    const choice=data.choices?.[0];
+    return {text:choice?.message?.content,finish:choice?.finish_reason,model:data.model,usage:data.usage};
+  }
+  const noteSignature=item=>JSON.stringify(item.notes.map(n=>({id:n.id,key:n.key,html:n.html,tags:n.tags})).sort((a,b)=>a.id-b.id));
+  async function formattedBodies(item){
+    const result={};
+    for(const n of item.notes){
+      if(!n.tags.includes('LF:Note')||n.tags.includes('LF:Combined')||n.tags.includes('LF:Archive'))continue;
+      const record=C.marker(n),task=engine.state.tasks.find(t=>t.id===record?.task);if(!task?.response)continue;
+      try{
+        const e=await read(task.response);if(e?.contract!==record.prompt)continue;
+        const output=C.validate(e.response,record.stage,pack),body=N.singleBody(n).body;
+        const old=output.text.replace(/LF_RECORD_V1/g,'LF_QUOTED_RECORD_V1').split(/\r?\n/).map(l=>/^\s*#{1,6}\s/.test(l)?'<h3>'+C.escape(l.replace(/^\s*#{1,6}\s+/,''))+'</h3>':'<p>'+C.escape(l||' ')+'</p>').join('\n')+'<p>输入：'+C.escape(record.source)+'；文本分析，未发送图像。结构校验不等于科学事实验证。</p>';
+        const norm=s=>C.visible(s).replace(/\s+/g,' ').trim();
+        if(norm(body)===norm(old))result[n.key]=C.renderBody(output.text,record);
+      }catch{/* Unavailable source or user edits: preserve the existing HTML verbatim. */}
+    }
+    return result;
+  }
+  async function saveCombined(item,incoming,tags,valid,options={}){
+    const report=phase=>{try{options.onProgress?.(phase);}catch{/* Progress UI must never affect a write. */}};
+    report('checking');
+    const snapshot=await get(item.id);if(!snapshot?.writable||snapshot.deleted||!valid())throw new Error('review-commit-ineligible');
+    const plan=N.assemble(snapshot,pack,engine.state.tasks,incoming,await formattedBodies(snapshot),options);
+    const remember=key=>{engine.state.noteRecords||={};engine.state.noteRecords[snapshot.scope+'/'+snapshot.key]={noteKey:key,records:plan.records};};
+    if(plan.target&&!incoming&&options.latestOnly&&!plan.archive.length&&!plan.retire.length&&plan.target.tags.includes('AI-Summary')){remember(plan.target.key);report('complete');return {key:plan.target.key,archived:0,deleted:0};}
+    if(plan.target?.html===plan.html&&!plan.archive.length&&!plan.retire.length&&plan.target.tags.includes('AI-Summary')){remember(plan.target.key);report('complete');return {key:plan.target.key,archived:0,deleted:0};}
+    // Durable, private backup precedes any mutation; edits to other levels remain intact.
+    report('backup');
+    const backupDir=PathUtils.join(dir,'note-backups');await IOUtils.makeDirectory(backupDir,{ignoreExisting:true,permissions:0o700});
+    await atomic(PathUtils.join(backupDir,Date.now()+'-'+uuid()+'.json'),{parent:snapshot.key,scope:snapshot.scope,notes:snapshot.notes});
+    let noteKey;
+    report('write');
+    await Zotero.DB.executeTransaction(async()=>{
+      const current=await get(item.id),parent=await Zotero.Items.getAsync(item.id);
+      if(!valid()||!current?.writable||current.deleted)throw new Error('review-commit-ineligible');
+      if(noteSignature(current)!==noteSignature(snapshot))throw new Error('review-note-changed');
+      const active=engine.state.tasks.find(t=>t.itemID===item.id&&t.status==='ready_to_commit');
+      if(incoming&&active?.mode==='automatic'&&C.target(C.rating(parent.getField('extra'),parent.getTags().map(t=>t.tag),engine.state.tagAdapter))<C.stages.indexOf(active.stage)+1)throw new Error('review-rating-changed');
+      const note=plan.target?await Zotero.Items.getAsync(plan.target.id):new Zotero.Item('note');
+      if(!plan.target){note.libraryID=parent.libraryID;note.parentID=parent.id;}
+      note.setNote(plan.html);if(!note.getTags().some(t=>t.tag==='LF:Note'))note.addTag('LF:Note');if(!note.getTags().some(t=>t.tag==='LF:Combined'))note.addTag('LF:Combined');
+      // Native AI Butler summary discovery uses this tag; no duplicate preview Note.
+      if(!note.getTags().some(t=>t.tag==='AI-Summary'))note.addTag('AI-Summary');
+      await note.save();noteKey=note.key;
+      for(const id of plan.archive){const old=await Zotero.Items.getAsync(id);old.addTag('LF:Archive');await old.save();}
+      if(plan.retire.length)report('trash');
+      for(const id of plan.retire){const old=await Zotero.Items.getAsync(id);old.deleted=true;await old.save();}
+      for(const tag of tags)if(!parent.hasTag(tag))parent.addTag(tag);
+      if(tags.length)await parent.save();
+    });
+    remember(noteKey);
+    for(const t of engine.state.tasks)if(t.status==='completed'&&plan.records.some(r=>r.task===t.id))t.noteKey=noteKey;
+    report('complete');
+    return {key:noteKey,archived:plan.archive.length,deleted:plan.retire.length};
+  }
+  async function commit(item,html,tags,valid){return (await saveCombined(item,html,tags,valid)).key;}
+  const responsePath=(id,g)=>PathUtils.join(dir,'responses',id+'-'+g+'.json');
+  async function startup() {
+    config={...defaults,...JSON.parse(Zotero.Prefs.get(PREF,true)||'{}')};
+    config.excludedTags=cleanTags(config.excludedTags);config.excludedCollectionKeys=cleanCollectionKeys(config.excludedCollectionKeys);
+    // Profile directory is local and separate from Zotero's synced data directory.
+    dir=PathUtils.join(Services.dirsvc.get('ProfD',Components.interfaces.nsIFile).path,'literature-flow-v1');
+    await IOUtils.makeDirectory(PathUtils.join(dir,'responses'),{ignoreExisting:true,permissions:0o700});
+    const contractURL=rootURI+'content/contracts/legacy.json';
+    const contractText=typeof Zotero.File?.getResourceAsync==='function' ? await Zotero.File.getResourceAsync(contractURL) : (await Zotero.HTTP.request('GET',contractURL)).responseText;
+    pack=JSON.parse(contractText);
+    const state=await read(PathUtils.join(dir,'state.json'));
+    engine=new C.Engine({now:()=>Date.now(),uuid,get,input,request,commit,onTaskChange:async t=>{const item=await get(t.itemID);if(item?.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);},
+      save:s=>{const snapshot=JSON.parse(JSON.stringify(s));const p=writeChain.then(()=>atomic(PathUtils.join(dir,'state.json'),snapshot));writeChain=p.catch(()=>{});return p;},
+      readResponse:read,writeResponse:async(id,g,value)=>{const p=responsePath(id,g);await atomic(p,value);return p;},
+      findResponse:async(id,g)=>await IOUtils.exists(responsePath(id,g))?responsePath(id,g):null
+    },pack,state);
+    engine.state.device ||= uuid();await engine.recover();
+    if(engine.state.role!=='disabled')registerObserver();
+    registerMenus();
+    if(engine.canRun()){await reconcileRequests();if(engine.state.auto){await reconcileAuto();await reconcilePDFs();}}
+    lastReconcileAt=Date.now();
+    schedule();
+  }
+  function registerObserver(){
+    if(observer)return;
+    observer=Zotero.Notifier.registerObserver({notify(event,type,ids){
+      if(stopped || !engine.canRun())return;
+      // Notifications only schedule work; never await model requests or writes here.
+      for(const id of ids){clearTimeout(debounce.get(id));debounce.set(id,setTimeout(async()=>{
+        debounce.delete(id);
+        try{
+          const raw=await Zotero.Items.getAsync(id),items=await normalized(raw?[raw]:[]);
+          for(const item of items){await acceptRequests(item);await engine.observe(item);if(raw?.parentItemID&&isFilePDF(raw))await engine.observePDF(item,raw.key);}
+          for(const t of engine.state.tasks)if(t.status==='waiting' && /^waiting-/.test(t.reason||''))t.nextAt=0;
+        }catch{Zotero.debug('[Literature Flow] notifier reconciliation failed');}
+      },config.debounceMs));}
+    }},['item'],'literature-flow-v1');
+  }
+  function schedule(){if(stopped)return;timer=setTimeout(async()=>{try{
+    if(Date.now()-lastReconcileAt>=config.reconcileMs){lastReconcileAt=Date.now();await reconcileRequests();await reconcileAuto();await reconcilePDFs();}
+    const stepped=await engine.step();
+    if(stepped&&engine.canRun()&&engine.lastSteppedTask){const item=await get(engine.lastSteppedTask.itemID);if(item?.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);}
+  }catch{Zotero.debug('[Literature Flow] worker error');}schedule();},config.intervalMs);}
+  async function shutdown(){
+    automationEpoch++;stopped=true;clearTimeout(timer);for(const t of debounce.values())clearTimeout(t);debounce.clear();
+    if(observer)Zotero.Notifier.unregisterObserver(observer);observer=null;
+    for(const id of menuIDs)Zotero.MenuManager.unregisterMenu(id);
+    for(const c of controllers)c.abort();
+    for(const p of panels)try{p.close();}catch{}
+    if(engine){engine.alive=false;await engine.controls({});}await writeChain;
+  }
+  function contextCollections(context){
+    const main=Zotero.getMainWindow();
+    return context?.collections || (context?.collection ? [context.collection] : [main.ZoteroPane.getSelectedCollection()].filter(Boolean));
+  }
+  function notice(headline,description){
+    try{const progress=new Zotero.ProgressWindow();progress.changeHeadline(headline);progress.addDescription(description);progress.show();progress.startCloseTimer(4000);}catch{Zotero.debug('[Literature Flow] '+headline+': '+description);}
+  }
+  function registerMenus(){
+    if(!Zotero.MenuManager)throw new Error('Zotero MenuManager unavailable');
+    const task=(target,label,initialAction)=>({menuType:'menuitem',onShowing:(e,c)=>c.menuElem.setAttribute('label',label),onCommand:(e,c)=>open(target,c,initialAction)});
+    const readL1={menuType:'menuitem',onShowing:(e,c)=>c.menuElem.setAttribute('label','阅读 L1 概览'),onCommand:async(e,c)=>{
+      try{const count=await api.openL1({selection:(c?.items||Zotero.getMainWindow().ZoteroPane.getSelectedItems()).map(i=>typeof i==='number'?i:i.id),collections:[]});if(count!==1)notice('L1 阅读','请选择一篇文献。');}
+      catch(error){notice('L1 阅读',error.message||String(error));}
+    }};
+    const actions=target=>[
+      task(target,'查看状态与任务表','overview'),
+      ...(target==='main/library/item'?[readL1]:[]),
+      task(target,target==='main/library/collection'?'检查本分类（只读）':'检查选中文献（只读）','check'),
+      task(target,'按当前评分补齐缺失','fill-rating'),
+      task(target,'补齐至 L1 概览','fill-l1'),
+      task(target,'补齐至 L2 证据卡','fill-l2'),
+      task(target,'补齐至 L3 深读','fill-l3'),
+      task(target,'合并 AI 笔记（先预览）','merge')
+    ];
+    menuIDs.push(Zotero.MenuManager.registerMenu({menuID:'literature-flow-v1-main-library-item',pluginID:'literatureflow@zotero.local',target:'main/library/item',menus:[{
+      menuType:'submenu',onShowing:(e,c)=>c.menuElem.setAttribute('label','Literature Flow · 选择任务'),menus:actions('main/library/item')
+    }]}));
+    menuIDs.push(Zotero.MenuManager.registerMenu({menuID:'literature-flow-v1-main-menubar-tools',pluginID:'literatureflow@zotero.local',target:'main/menubar/tools',menus:[{
+      menuType:'menuitem',onShowing:(e,c)=>c.menuElem.setAttribute('label','Literature Flow · 工作流与队列…'),onCommand:(e,c)=>open('main/menubar/tools',c)
+    }]}));
+    const toggleCollection={menuType:'menuitem',onShowing:(e,c)=>{
+      const identities=contextCollections(c).map(value=>collectionIdentity(typeof value==='number'?Zotero.Collections.get(value):value)).filter(Boolean);
+      const excluded=identities.length&&identities.every(identity=>config.excludedCollectionKeys.includes(identity));
+      c.menuElem.setAttribute('label',excluded?'恢复此文件夹自动处理':'排除此文件夹自动处理');
+    },onCommand:async(e,c)=>{
+      try{const result=await api.toggleCollectionExclusion(contextCollections(c).map(value=>typeof value==='number'?value:value.id));notice(result.excluded?'已排除自动处理':'已恢复自动处理',result.excluded?'此文件夹及子文件夹不会自动建立任务；右键手动运行仍有效。':'已重新检查此文件夹中的文献。');}
+      catch(error){notice('排除规则未更新',error.message||String(error));}
+    }};
+    menuIDs.push(Zotero.MenuManager.registerMenu({menuID:'literature-flow-v1-main-library-collection',pluginID:'literatureflow@zotero.local',target:'main/library/collection',menus:[{
+      menuType:'submenu',onShowing:(e,c)=>c.menuElem.setAttribute('label','Literature Flow · 选择任务'),menus:[...actions('main/library/collection'),{menuType:'separator'},toggleCollection]
+    }]}));
+  }
+  function open(target,context,initialAction='overview'){
+    const main=Zotero.getMainWindow();
+    const raw=context?.items || main.ZoteroPane.getSelectedItems();
+    // Zotero 9 provides one selected collection; Zotero 10 multi-select can pass collections.
+    const collections=contextCollections(context);
+    const args={api,selection:raw.map(i=>typeof i==='number'?i:i.id),collections:target==='main/library/collection'?collections.map(c=>typeof c==='number'?c:c.id):[],initialAction};
+    const win=main.openDialog('chrome://zotero-literature-flow/content/panel.xhtml','','chrome,dialog=no,modal=no,centerscreen,resizable,width=1000,height=800',args);panels.add(win);
+  }
+  async function selected(args,recursive){
+    const raw=[...args.selection];
+    if(args.collections.length){raw.length=0;const ids=new Set(args.collections);
+      if(recursive)for(const id of args.collections)for(const c of Zotero.Collections.getByParent(id,true))ids.add(c.id);
+      for(const id of ids){const c=Zotero.Collections.get(id);if(c)raw.push(...c.getChildItems());}
+    }
+    return normalized(raw);
+  }
+  async function picker(win,save){
+    const {FilePicker}=ChromeUtils.importESModule('chrome://zotero/content/modules/filePicker.mjs');
+    const fp=new FilePicker();fp.init(win,save?'导出共享配置':'导入共享配置',save?fp.modeSave:fp.modeOpen);fp.appendFilter('JSON','*.json');fp.defaultString='literature-flow-config.json';
+    return await fp.show()===fp.returnCancel?null:fp.file;
+  }
+  const api={
+    async settings(){return {config:{...config,bindings:undefined},role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,contract:pack.id};},
+    async openL1(args){
+      const items=await selected(args,false);
+      if(items.length!==1)return items.length;
+      const stage=C.inspect(items[0],pack,engine.state.tasks).L1;
+      if(stage.state!=='complete'||!stage.note?.id)throw new Error(stage.state==='missing'?'尚无 L1 概览；可右键选择“补齐至 L1 概览”。':'L1 状态为'+stage.state+'，请先在任务表核对。');
+      const pane=Zotero.getMainWindow().ZoteroPane;
+      if(typeof pane.openNote==='function')await pane.openNote(stage.note.id,{openInWindow:false});
+      else if(typeof pane.openNoteWindow==='function')await pane.openNoteWindow(stage.note.id);
+      else throw new Error('当前 Zotero 版本不支持打开笔记');
+      return 1;
+    },
+    async exclusions(){return {
+      tags:[...config.excludedTags],
+      collections:config.excludedCollectionKeys.map(identity=>{const collection=collectionFromIdentity(identity);return {identity,name:collection?collectionPath(collection):identity,available:!!collection};})
+    };},
+    async setExcludedTags(values){
+      config.excludedTags=cleanTags(values);saveConfig();const result=await applyExclusionRules();return {...await api.exclusions(),...result};
+    },
+    async toggleCollectionExclusion(ids){
+      const identities=[...new Set(ids.map(id=>collectionIdentity(Zotero.Collections.get(id))).filter(Boolean))];if(!identities.length)throw new Error('没有选中可排除的文件夹');
+      const excluded=identities.every(identity=>config.excludedCollectionKeys.includes(identity));
+      config.excludedCollectionKeys=excluded?config.excludedCollectionKeys.filter(identity=>!identities.includes(identity)):cleanCollectionKeys([...config.excludedCollectionKeys,...identities]);saveConfig();
+      const result=await applyExclusionRules();return {excluded:!excluded,changed:identities.length,...result,exclusions:await api.exclusions()};
+    },
+    async removeExcludedCollection(identity){
+      config.excludedCollectionKeys=config.excludedCollectionKeys.filter(value=>value!==identity);saveConfig();const result=await applyExclusionRules();return {...await api.exclusions(),...result};
+    },
+    async queue(){
+      const tasks=[];
+      for(const t of engine.state.tasks){const p=await Zotero.Items.getAsync(t.itemID);
+        tasks.push({...Object.fromEntries(['id','parent','stage','status','reason','mode','revision','attempts'].map(k=>[k,t[k]])),canRevalidate:(t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed')&&!!t.response,title:(typeof p?.getField==='function'&&p.getField('title'))||t.parent});
+      }
+      return {role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,baselineCount:Object.keys(engine.state.baseline).length,connectionReady:!!config.baseURL.trim()&&!!config.model.trim(),contract:pack.id,reviveCancelledOnPDF:engine.state.reviveCancelledOnPDF!==false,tasks};
+    },
+    async consolidate(args,recursive,options={}){
+      if(engine.state.role!=='executor')throw new Error('请在执行设备上整合笔记');
+      if(typeof options==='boolean')options={deleteSources:options,latestOnly:options};
+      const selectedItems=await selected(args,recursive),destructive=!!(options.latestOnly||options.deleteSources),items=destructive?selectedItems.filter(item=>item.notes.some(n=>!n.tags.includes('LF:Combined')&&N.sourceStages(n,pack).length)):selectedItems,result=[];
+      const notify=value=>{try{options.onProgress?.(value);}catch{/* UI callbacks are optional. */}};
+      const mergeOptions={latestOnly:!!options.latestOnly,deleteSources:!!options.deleteSources};
+      return engine.serial(async()=>{
+        notify({phase:'start',current:0,total:items.length,title:''});
+        for(let index=0;index<items.length;index++){const item=items[index];if(!item.writable||item.deleted)continue;
+          const itemOptions={...mergeOptions,onProgress:phase=>notify({phase,current:index+1,total:items.length,title:item.title,key:item.key})};
+          result.push({parent:item.key,...await saveCombined(item,null,[],()=>engine.state.role==='executor'&&!stopped,itemOptions)});
+        }
+        await engine.save();notify({phase:'done',current:items.length,total:items.length,title:''});return result;
+      });
+    },
+    async consolidationPreview(args,recursive){
+      const items=await selected(args,recursive),rows=[];
+      for(const item of items){
+        const sources=item.notes.filter(n=>!n.tags.includes('LF:Combined')).map(n=>({note:n,stages:N.sourceStages(n,pack)})).filter(x=>x.stages.length);
+        if(!sources.length)continue;
+        const duplicates=C.stages.filter(stage=>sources.filter(x=>x.stages.includes(stage)).length>1);
+        const plan=N.assemble(item,pack,engine.state.tasks,null,{}, {latestOnly:true,deleteSources:true});
+        rows.push({id:item.id,key:item.key,title:item.title,sources:sources.length,stages:C.stages.filter(stage=>sources.some(x=>x.stages.includes(stage))),duplicates,selections:plan.selections});
+      }
+      return {papers:rows.length,sources:rows.reduce((n,r)=>n+r.sources,0),duplicateStageGroups:rows.reduce((n,r)=>n+r.duplicates.length,0),rows};
+    },
+    async markdown(args,recursive){
+      const items=await selected(args,recursive),notes=[];
+      for(const item of items){const matches=item.notes.filter(n=>n.tags.includes('LF:Combined')&&!n.tags.includes('LF:Archive'));if(matches.length>1)throw new Error('请先核对重复的综合笔记');if(matches.length)notes.push(await Zotero.Items.getAsync(matches[0].id));}
+      if(!notes.length)throw new Error('当前选择没有综合笔记，请先整合已有结果');
+      const translation=new Zotero.Translate.Export();translation.setItems(notes);translation.setTranslator('1412e9e2-51e1-42ec-aa35-e036a895534b');await translation.translate();
+      return translation.string.replace(/^LF\\?_RECORD\\?_V1\s+\{[^\n]*\}\s*$/gm,'').replace(/^#{1,6}\s+生成记录\s*$/gm,'').replace(/^### \[Literature Flow\] 综合阅读/gm,'# 综合阅读').replace(/^### \[(L[123])\]/gm,'## [$1]').replace(/^#{4,6} /gm,s=>s.slice(1)).trim()+'\n';
+    },
+    async exportMarkdown(win,args,recursive){
+      const text=await api.markdown(args,recursive),{FilePicker}=ChromeUtils.importESModule('chrome://zotero/content/modules/filePicker.mjs');
+      const fp=new FilePicker();fp.init(win,'导出综合笔记 Markdown',fp.modeSave);fp.appendFilter('Markdown','*.md');fp.defaultString='literature-flow-notes.md';
+      if(await fp.show()!==fp.returnCancel)await IOUtils.writeUTF8(fp.file,text);
+    },
+    async diagnoseTask(id){
+      const t=engine.state.tasks.find(t=>t.id===id);if(!t)throw new Error('任务不存在');
+      const envelope=t.response?await read(t.response):null;
+      const result={stage:t.stage,status:t.status,reason:t.reason,saved:!!envelope,missingSections:[],source:null};
+      if(!envelope)return result;
+      if(t.reason==='output-missing-sections')result.missingSections=C.missingSections(C.cleanResponseText(envelope.response),pack.stages[t.stage].sections);
+      if(t.reason==='review-source-changed'){
+        try{const item=await get(t.itemID),current=await input(item,t.stage,pack);result.source={same:C.comparableInput(current,envelope.input),oldChars:envelope.input?.text?.length||0,currentChars:current.text?.length||0,samePDF:!!current.pdfKey&&current.pdfKey===envelope.input?.pdfKey};}
+        catch(e){result.source={error:/^(waiting|review)-[a-zA-Z0-9-]+$/.test(e.message||'')?e.message:'无法读取当前来源'};}
+      }
+      return result;
+    },
+    async setPDFCancelPolicy(revive){
+      if(engine.state.role!=='executor')throw new Error('请在执行设备上更改此设置');
+      await engine.serial(async()=>{engine.state.reviveCancelledOnPDF=!!revive;await engine.save();});return engine.state.reviveCancelledOnPDF;
+    },
+    async taskAction(ids,action){const count=await engine.taskAction(ids,action);for(const t of engine.state.tasks.filter(t=>ids.includes(t.id))){const item=await get(t.itemID);if(item?.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);}return count;},
+    async view(args,recursive){
+      const items=await selected(args,recursive);
+      const report=[];
+      for(const i of items){let source;try{const s=await input(i);source={mode:s.mode,characters:s.text.length,coverage:s.coverage,pdfKey:s.pdfKey,pdfSelection:s.pdfSelection};}catch(e){source=e.message;}
+        report.push({id:i.id,key:i.key,title:i.title,writable:i.writable,autoExcluded:i.autoExcluded,remoteRequests:i.tags.filter(tag=>requestPattern.test(tag)).map(tag=>Number(requestPattern.exec(tag)[1])),remoteProgress:remoteProgress(i),rating:C.rating(i.extra,i.tags,engine.state.tagAdapter),levels:Object.fromEntries(Object.entries(C.inspect(i,pack,engine.state.tasks)).map(([s,v])=>[s,{state:v.state,note:v.note?.key,shared:v.shared}])),input:source});}
+      return {config:{...config,bindings:undefined},role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,contract:pack.id,items:report,tasks:engine.state.tasks.map(({id,parent,stage,status,reason,mode,revision,attempts})=>({id,parent,stage,status,reason,mode,revision,attempts}))};
+    },
+    async configure(values,token){
+      automationEpoch++;
+      if(!['executor','reader-standby','disabled'].includes(values.role))throw new Error('无效角色');
+      if(values.baseURL)endpoint(values.baseURL);
+      await engine.controls({paused:true});for(const c of controllers)c.abort();
+      config.baseURL=values.baseURL.trim();config.model=values.model.trim();
+      saveConfig();
+      if(token)await setKey(token);
+      await engine.controls({role:values.role});
+      if(values.role==='disabled' && observer){Zotero.Notifier.unregisterObserver(observer);observer=null;}else if(values.role!=='disabled')registerObserver();
+    },
+    async resume(){automationEpoch++;if(engine.state.role!=='executor')throw new Error('只有 executor 可以执行');await engine.controls({paused:false});await reconcileRequests();await reconcileAuto(true);await reconcilePDFs();},
+    async pause(){automationEpoch++;await engine.controls({paused:true});for(const c of controllers)c.abort();},
+    async startAutomation({activateExecutor=false}={}){
+      const epoch=++automationEpoch;
+      if(!config.baseURL.trim()||!config.model.trim())throw new Error('请先填写并保存模型服务地址和模型名称');
+      endpoint(config.baseURL);
+      if(engine.state.role!=='executor'&&!activateExecutor)throw new Error('请先确认本机负责处理文献');
+      await engine.controls({paused:true});for(const c of controllers)c.abort();
+      if(!engine.state.enabledAt){
+        if(Zotero.Sync?.Runner?.syncInProgress)throw new Error('请等待 Zotero 同步完成后再开启');
+        const items=await allItems();
+        if(epoch!==automationEpoch)throw new Error('开启已中止：设置或暂停状态已改变');
+        if(Zotero.Sync?.Runner?.syncInProgress)throw new Error('请等待 Zotero 同步完成后再开启');
+        await engine.baseline(items);
+      }
+      if(epoch!==automationEpoch)throw new Error('开启已中止：设置或暂停状态已改变');
+      registerObserver();
+      await engine.controls({role:'executor',auto:true,paused:false});
+      await reconcileRequests();
+      await reconcileAuto(true);
+      await reconcilePDFs();
+    },
+    async enableAuto(){return api.startAutomation();},
+    async disableAuto(){automationEpoch++;await engine.controls({auto:false});for(const t of engine.state.tasks)if(t.mode==='automatic' && t.status!=='completed'){t.status='cancelled';t.generation++;t.reason='automation-disabled';}await engine.save();},
+    async action(args,recursive,action,level){
+      const items=await selected(args,recursive);
+      if(engine.state.role==='reader-standby'&&action==='fill'){
+        let submitted=0,alreadyPending=0,alreadyComplete=0;
+        for(const item of items){if(!item.writable||item.deleted)continue;
+          const goal=level||C.target(C.rating(item.extra,item.tags,engine.state.tagAdapter));
+          if(!goal)continue;
+          const states=C.inspect(item,pack,engine.state.tasks);
+          if(C.stages.slice(0,goal).every(stage=>states[stage].state==='complete')){alreadyComplete++;continue;}
+          const parent=await Zotero.Items.getAsync(item.id),pending=parent.getTags().map(t=>requestPattern.exec(t.tag)).filter(Boolean);
+          if(pending.some(match=>Number(match[1])>=goal)){alreadyPending++;continue;}
+          await Zotero.DB.executeTransaction(async()=>{const current=await Zotero.Items.getAsync(item.id);if(!current||current.deleted||!allowed(current))throw new Error('文献已不可写');current.addTag('LF:Request:L'+goal+':'+uuid());await current.save();});submitted++;
+        }
+        return {submitted,alreadyPending,alreadyComplete};
+      }
+      if(!engine.canRun())throw new Error('当前为待机或暂停，请先在设置中启用执行端并恢复队列');
+      if(action==='cancel')return engine.cancel(items);
+      if(action==='repair' || action==='protect')return engine.serial(async()=>{
+        for(const i of items){if(!i.writable || i.deleted)continue;const states=C.inspect(i,pack,engine.state.tasks);
+          for(const [stage,v] of Object.entries(states)){
+            if(v.state!=='complete')continue;
+            if(action==='protect' && v.shared){
+              await atomic(PathUtils.join(dir,'legacy-'+i.key+'-'+v.note.key+'.json'),{note:v.note,hash:hash(v.note.html)});
+              const record={stage,revision:0,task:uuid(),parent:i.key,scope:i.scope,prompt:'legacy-protected',source:'LEGACY_TEXT',created:new Date().toISOString(),previous:[v.note.key]};
+              await commit(i,C.render(C.visible(v.note.html),record,i.title),['AI:'+stage],()=>engine.canRun());
+            }else if(action==='repair')await Zotero.DB.executeTransaction(async()=>{const p=await Zotero.Items.getAsync(i.id);if(!engine.canRun()||p.deleted||!allowed(p))return;p.addTag('AI:'+stage);await p.save();});
+          }
+        }
+      });
+      for(const i of items){
+        if(action==='retry'){
+          const tasks=engine.state.tasks.filter(t=>t.itemID===i.id && t.status==='failed');
+          for(const t of tasks)await engine.serial(async()=>{t.status='queued';t.generation++;t.attempts=0;t.nextAt=0;delete t.response;delete t.cachedOnly;await engine.save();});
+        }else await engine.plan(i,level||C.target(C.rating(i.extra,i.tags,engine.state.tagAdapter)),'manual',action==='regenerate');
+      }
+    },
+    async bind(args,pdfKey,markdownKey){
+      if(engine.state.role!=='executor')throw new Error('来源绑定保存在本机，请在 P520 执行端操作');
+      const items=await selected(args,false);if(items.length!==1)throw new Error('绑定来源时请选择一篇父文献');
+      const i=items[0],p=await Zotero.Items.getAsync(i.id),atts=await Zotero.Items.getAsync(p.getAttachments());
+      const pdf=atts.find(a=>a.key===pdfKey && a.attachmentContentType==='application/pdf'),md=atts.find(a=>a.key===markdownKey);
+      if(!pdf || markdownKey && !md)throw new Error('附件 key 不属于当前文献');
+      const pp=await pdf.getFilePathAsync();if(!pp || !await IOUtils.exists(pp))throw new Error('PDF 未下载');
+      const st=await IOUtils.stat(pp),mp=md?await md.getFilePathAsync():null;
+      if(md && (!mp || !await IOUtils.exists(mp)))throw new Error('Markdown 未下载');
+      config.bindings[i.scope+'/'+i.key]={pdf:pdf.key,markdown:md?.key,pdfSize:st.size,pdfModified:st.lastModified,markdownHash:mp?hash(await IOUtils.readUTF8(mp)):null};
+      saveConfig();await engine.serial(async()=>{for(const t of engine.state.tasks)if(t.scope===i.scope&&t.parent===i.key&&t.status==='waiting'&&/^waiting-/.test(t.reason||'')){t.nextAt=0;t.lastCheckedAt=0;}await engine.save();});
+    },
+    async attachments(args){const items=await selected(args,false);if(items.length!==1)return [];const p=await Zotero.Items.getAsync(items[0].id);return (await Zotero.Items.getAsync(p.getAttachments())).map(a=>({key:a.key,title:a.getField('title'),type:a.attachmentContentType}));},
+    async sourceCatalog(args){
+      const items=await selected(args,false);if(items.length!==1)return [];const parent=await Zotero.Items.getAsync(items[0].id),atts=await Zotero.Items.getAsync(parent.getAttachments()),rows=[];
+      for(const a of atts){if(!a||a.deleted)continue;const type=a.attachmentContentType||'',title=a.getField('title')||'',link=a.attachmentLinkMode===(Zotero.Attachments?.LINK_MODE_LINKED_URL??3);let path=null,available=false,pages=null,textChars=null;
+        try{if(!link){path=await a.getFilePathAsync();available=!!path&&await IOUtils.exists(path);}if(type==='application/pdf'&&available){const r=await Zotero.Fulltext.getPages(a.id);if(r)pages={indexedPages:r.indexedPages,total:r.total};const cached=Zotero.Fulltext.getItemCacheFile(a)?.path;if(cached&&await IOUtils.exists(cached)&&(await IOUtils.stat(cached)).size<=5*1024*1024)textChars=(await IOUtils.readUTF8(cached)).trim().length;}}catch{}
+        rows.push({key:a.key,title,type,link,available,pages,textChars,supplementary:type==='application/pdf'&&C.supplementaryPDF(title),markdown:/\.(md|markdown|html?)$/i.test(path||title),cache:type==='application/zip'&&/mineru/i.test(title)});
+      }return rows;
+    },
+    async previewMinerU(args,pdfKey,zipKey){
+      const items=await selected(args,false);if(items.length!==1)throw new Error('请选择一篇文献');const parent=await Zotero.Items.getAsync(items[0].id),atts=await Zotero.Items.getAsync(parent.getAttachments()),pdf=atts.find(a=>a.key===pdfKey),zip=atts.find(a=>a.key===zipKey),v=await inspectMinerU(parent,pdf,zip);
+      const token=uuid();mineruPreviews.set(token,{parent:parent.key,parentID:parent.id,scope:items[0].scope,pdf:pdf.key,zip:zip.key,pdfHash:v.pdfHash,zipHash:v.zipHash,at:Date.now()});return {token,pdfKey:pdf.key,zipKey:zip.key,total:v.total,pages:v.pages,missingCount:v.missingCount,missingPages:v.missingPages,pdfPages:v.pdfPages,characters:v.text.length,excerpt:v.text.slice(0,12000),truncated:v.text.length>12000,sourceFilename:v.sourceFilename,parsedAt:v.parsedAt,pdfModified:v.pdfModified};
+    },
+    async importMinerU(args,token,options={}){
+      if(engine.state.role!=='executor')throw new Error('来源绑定保存在本机，请在 P520 执行端操作');
+      const expected=mineruPreviews.get(token);if(!expected||Date.now()-expected.at>600000)throw new Error('预览已过期，请重新检查缓存');const items=await selected(args,false);if(items.length!==1||items[0].key!==expected.parent||items[0].id!==expected.parentID||items[0].scope!==expected.scope)throw new Error('文献已变更，请重新预览');
+      const parent=await Zotero.Items.getAsync(items[0].id),atts=await Zotero.Items.getAsync(parent.getAttachments()),pdf=atts.find(a=>a.key===expected.pdf),zip=atts.find(a=>a.key===expected.zip),v=await inspectMinerU(parent,pdf,zip);
+      if(v.pdfHash!==expected.pdfHash||v.zipHash!==expected.zipHash)throw new Error('PDF 或缓存已变化，请重新预览');
+      if((v.missingCount>0||!v.pdfPages)&&options.confirmUnverified!==true)throw new Error('缓存存在无内容记录的页面或 PDF 页数未知，请先人工核对并明确确认');
+      const title='Literature Flow · MinerU text · '+pdf.key;let md=null;
+      for(const a of atts.filter(a=>!a.deleted&&a.getField('title')===title)){const path=await a.getFilePathAsync();if(path&&await IOUtils.exists(path)&&hash(await IOUtils.readUTF8(path))===hash(v.text)){md=a;break;}}
+      if(!md){const tempDir=PathUtils.join(dir,'tmp');await IOUtils.makeDirectory(tempDir,{ignoreExisting:true,permissions:0o700});const temp=PathUtils.join(tempDir,uuid()+'.md');
+        try{await IOUtils.writeUTF8(temp,v.text,{mode:0o600});md=await Zotero.Attachments.importFromFile({file:temp,parentItemID:parent.id,title,contentType:'text/markdown',charset:'UTF-8'});}finally{try{await IOUtils.remove(temp,{ignoreAbsent:true});}catch{}}
+      }
+      if(!md?.key)throw new Error('文本附件导入失败');const currentPDF=await pdf.getFilePathAsync(),currentZip=await zip.getFilePathAsync();if(!currentPDF||!currentZip||await pdfDigest(currentPDF)!==expected.pdfHash||await pdfDigest(currentZip)!==expected.zipHash)throw new Error('PDF 或缓存已变化；导入的文本保留，请重新核对');await api.bind(args,pdf.key,md.key);mineruPreviews.delete(token);return {pdfKey:pdf.key,markdownKey:md.key};
+    },
+    async probe(){const r=await http('/models',null,15000);return {models:(r.data||[]).map(m=>m.id),note:'仅检查模型列表，不代表已完成文本推理或视觉验证'};},
+    async exportConfig(win){const path=await picker(win,true);if(path)await atomic(path,{schema:1,model:config.model,contract:pack.id});},
+    async importConfig(win){const path=await picker(win,false);if(!path)return;const v=await read(path);if(v?.schema!==1 || typeof v.model!=='string')throw new Error('配置格式无效');automationEpoch++;await engine.controls({role:'reader-standby',paused:true,auto:false});config.model=v.model;config.baseURL='';config.bindings={};config.allowedGroups=[];config.excludedTags=[];config.excludedCollectionKeys=[];await setKey('');saveConfig();},
+    async exportReport(win,args,recursive){const path=await picker(win,true);if(path){const r=await api.view(args,recursive);delete r.config;await atomic(path,r);}}
+  };
+  return {startup,shutdown};
+})();
