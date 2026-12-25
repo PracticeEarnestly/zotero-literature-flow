@@ -43,15 +43,15 @@ var LFCore = (() => {
     return published.length===1 && main.filter(c=>c!==published[0]).every(accepted) ? published[0].key : null;
   }
   const normalized = s => s.toLowerCase().replace(/[–—]/g,'-').replace(/\s*[/&]\s*/g,'/').replace(/^\s*\d+[.)、：:]\s*/,'').replace(/[：:]\s*$/,'').replace(/[^\p{L}\p{N}/-]+/gu,' ').trim();
-  function checkSections(text, sections, markdown = true) {
+  function missingSections(text, sections, markdown = true) {
     const lines = text.split(/\r?\n/);
     const required=new Set(sections.map(normalized));
-    return sections.every(section => {
+    return sections.filter(section => {
       const n = lines.findIndex(l => {
         const heading=l.match(/^\s*(#{1,6})\s+(.+)$/);
         return (!markdown || heading) && normalized(markdown ? heading[2] : l) === normalized(section);
       });
-      if (n < 0) return false;
+      if (n < 0) return true;
       const level = markdown ? lines[n].match(/^\s*(#{1,6})\s/)?.[1].length : null;
       const rest = lines.slice(n + 1);
       const end = rest.findIndex(l => {
@@ -64,8 +64,28 @@ var LFCore = (() => {
       });
       // A section may start with subsections; their prose counts, their headings alone do not.
       const body = rest.slice(0,end < 0 ? rest.length : end).filter(l => !markdown || !/^\s*#{1,6}\s/.test(l));
-      return /[\p{L}\p{N}]/u.test(body.join('\n'));
+      return !/[\p{L}\p{N}]/u.test(body.join('\n'));
     });
+  }
+  function checkSections(text,sections,markdown=true) {return missingSections(text,sections,markdown).length===0;}
+  function comparableInput(a,b) {
+    if(!a||!b)return false;
+    if(a.mode&&b.mode&&a.mode!==b.mode)return false;
+    if(a.pdfKey&&b.pdfKey&&a.pdfKey!==b.pdfKey)return false;
+    if(a.mode==='MINERU_TEXT'&&a.attachmentKey&&b.attachmentKey&&a.attachmentKey!==b.attachmentKey)return false;
+    if(a.hash && a.hash===b.hash)return true;
+    // Older saved responses contain the exact submitted text. Accept only the
+    // same identified text source and page-break-to-space differences.
+    if(!['PDF_TEXT','MINERU_TEXT'].includes(a.mode)||a.mode!==b.mode||!a.pdfKey||a.pdfKey!==b.pdfKey)return false;
+    if(a.mode==='MINERU_TEXT'&&(!a.attachmentKey||a.attachmentKey!==b.attachmentKey))return false;
+    if(typeof a.text!=='string'||typeof b.text!=='string'||!a.text||!b.text)return false;
+    return a.text.replace(/\f/g,' ')===b.text.replace(/\f/g,' ');
+  }
+  function cleanResponseText(response) {
+    let text=String(response?.text||'').replace(/<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?<\/\1>/gi,'').trim();
+    const leaked=[...text.matchAll(/<\/(?:think|thinking|reasoning|analysis)>/gi)].at(-1);
+    if(leaked)text=text.slice(leaked.index+leaked[0].length).trim();
+    return text.replace(/^(\s*#{1,6}\s+(?:\d+[.)、：:]\s*)?Statistical and Methodological)\s+App\s+appraisal\s*$/gim,'$1 Appraisal');
   }
   function recoverL3TagJSON(text,pack) {
     // L3 already contains a mandatory, human-readable evidence decision. If a
@@ -99,16 +119,8 @@ var LFCore = (() => {
   }
   function validate(response, stage, pack) {
     if (response.finish !== 'stop') throw new Error('output-incomplete: finish_reason must be stop');
-    let text = String(response.text || '').replace(/<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?<\/\1>/gi,'').trim();
-    // Some OpenAI-compatible endpoints omit the opening reasoning tag while
-    // still returning a closing </think>. Discard only the closed prefix and
-    // keep validating the final answer with the ordinary strict contract.
-    const leaked=[...text.matchAll(/<\/(?:think|thinking|reasoning|analysis)>/gi)].at(-1);
-    if(leaked)text=text.slice(leaked.index+leaked[0].length).trim();
+    let text=cleanResponseText(response);
     if (!text || /<\/?(think|thinking|reasoning|analysis)\b/i.test(text)) throw new Error('output-empty-or-reasoning');
-    // Repair one observed, unambiguous duplicated word in the required L3
-    // heading. The section body and every other required heading remain strict.
-    text=text.replace(/^(\s*#{1,6}\s+(?:\d+[.)、：:]\s*)?Statistical and Methodological)\s+App\s+appraisal\s*$/gim,'$1 Appraisal');
     const blocks = [...text.matchAll(/ZOTERO_TAGS_JSON_START\s*([\s\S]*?)\s*ZOTERO_TAGS_JSON_END/g)],markerCount=(text.match(/ZOTERO_TAGS_JSON_(START|END)/g)||[]).length;
     let parsed;
     if(blocks.length===1 && markerCount===2)parsed=parseTagJSON(blocks[0][1]);
@@ -318,7 +330,7 @@ var LFCore = (() => {
             t.status='cancelled';t.reason='user';t.generation++;count++;
           }else if(action==='refresh' && t.status==='waiting' && /^waiting-/.test(t.reason||'')){
             t.nextAt=0;t.lastCheckedAt=0;count++;
-          }else if(action==='revalidate' && t.status==='failed' && /^output-/.test(t.reason||'') && t.response){
+          }else if(action==='revalidate' && (t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed') && t.response){
             t.status='queued';t.reason='checking-saved-response';t.cachedOnly=true;t.nextAt=0;count++;
           }else if(action==='retry' && (t.status==='failed'||t.status==='waiting'&&t.reason==='review-source-changed')){
             t.status='queued';t.reason='explicit-retry';t.generation++;t.attempts=0;t.nextAt=0;delete t.response;delete t.cachedOnly;count++;
@@ -380,7 +392,7 @@ var LFCore = (() => {
           if(dependencies.some((s,i)=>found[s].state!=='complete' || !dependencyMatches(found[s],envelope.dependencies[i]))) throw new Error('review-dependency-changed');
           if(t.revision===0 && found[t.stage].state!=='missing' || t.revision>0 && !['complete','deleted','missing'].includes(found[t.stage].state)) throw new Error('review-concurrent-note');
           const currentInput=await this.p.input(item,t.stage,this.pack,()=>this.valid(t,item,generation));
-          if(currentInput.hash!==envelope.input.hash) throw new Error('review-source-changed');
+          if(!comparableInput(currentInput,envelope.input)) throw new Error('review-source-changed');
           t.status='ready_to_commit';await this.save();
           const record={stage:t.stage,revision:t.revision,task:t.id,parent:t.parent,scope:t.scope,prompt:this.pack.id,source:envelope.input.mode,created:new Date(this.p.now()).toISOString(),previous:t.previous};
           t.noteKey=await this.p.commit(item,render(output.text,record,item.title),['AI:'+t.stage,...output.tags],()=>this.valid(t,item,generation));
@@ -415,6 +427,6 @@ var LFCore = (() => {
       await this.save();
     }
   }
-  return {stages,escape,visible,rating,target,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections};
+  return {stages,escape,visible,rating,target,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput};
 })();
 if (typeof module !== 'undefined') module.exports = LFCore;

@@ -229,3 +229,9 @@ test('a PDF web link alone waits for a local file without requesting inference',
  await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();
  const q=await r.args.api.queue();assert.equal(q.tasks[0].reason,'waiting-local-pdf');assert.equal(r.requests,0);assert.equal(linked.deleted,false);
 });
+
+test('problem diagnosis reports missing saved sections without inference or edits',async()=>{
+ const r=runtime();await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();await r.args.api.action(r.args,false,'fill',2);
+ r.context.fetch=async()=>({ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content:'## One-Sentence Conclusion\nA finding.\nZOTERO_TAGS_JSON_START\n{"evidence":["Evidence:E2"]}\nZOTERO_TAGS_JSON_END'}}]})});await r.tick();
+ const q=await r.args.api.queue(),t=q.tasks.find(t=>t.stage==='L2');assert.equal(t.reason,'output-missing-sections');const before=r.saves,d=await r.args.api.diagnoseTask(t.id);assert(d.missingSections.includes('Research Question'));assert(!d.missingSections.includes('One-Sentence Conclusion'));assert.equal(r.saves,before);
+});

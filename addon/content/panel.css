@@ -176,3 +176,10 @@ footer { padding-bottom: 10px; }
   .selection-actions { grid-column: 1; }
   .selection-actions button { flex: 1 1 180px; }
 }
+
+.problem-list { display: grid; gap: 10px; }
+.problem-row { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 12px; border: 1px solid var(--soft-border); border-radius: 7px; background: var(--bg); }
+.problem-row > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+.problem-row .buttons { margin: 0; justify-content: flex-end; }
+.problem-details { padding: 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--notice); }
+@media (max-width: 700px) { .problem-row { align-items: stretch; flex-direction: column; } .problem-row .buttons { justify-content: flex-start; } }

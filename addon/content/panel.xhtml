@@ -2,7 +2,7 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Literature Flow</title><meta charset="utf-8"/><link rel="stylesheet" href="panel.css"/></head>
 <body>
-<header><span class="eyebrow">LITERATURE FLOW · 0.6.1 PREVIEW</span><h1>文献工作流</h1><p>按评分自动补齐 L1–L3，进度与操作集中在任务表。</p></header>
+<header><span class="eyebrow">LITERATURE FLOW · 0.6.2 PREVIEW</span><h1>文献工作流</h1><p>按评分自动补齐 L1–L3，进度与操作集中在任务表。</p></header>
 <main>
 <section id="automationSection" aria-labelledby="automationHeading">
 <div class="automation-top"><div><h2 id="automationHeading">自动处理文献</h2><p id="automationStatus" class="automation-status" role="status">正在读取状态…</p><p id="automationHint" class="hint"></p></div><button id="automationToggle" class="primary" disabled="disabled">正在读取…</button></div>
@@ -28,6 +28,11 @@
 <p class="hint">“关闭自动触发”取消未完成的自动任务，手动任务仍可运行。“暂停全部任务”保留任务，稍后可继续。已发往模型的请求可能继续计算，但暂停后的旧响应不会写回。</p>
 <div class="buttons"><button id="exportConfig">导出共享配置</button><button id="importConfig">导入配置（重置待机）</button></div>
 </details></details></section>
+<section id="problemSection" aria-labelledby="problemHeading">
+<div class="queue-heading"><div><h2 id="problemHeading">需要处理</h2><p id="problemSummary" class="hint" role="status">正在检查任务…</p></div></div>
+<div id="problemList" class="problem-list"></div>
+<pre id="problemDetails" class="problem-details" hidden="hidden" aria-live="polite"></pre>
+</section>
 <section id="queueSection" aria-labelledby="queueHeading">
 <div class="queue-heading"><div><h2 id="queueHeading">任务队列</h2><p id="state" class="queue-state"></p></div><button id="queueRefresh" class="queue-refresh">刷新任务</button></div>
 <div class="queue-filter-panel">

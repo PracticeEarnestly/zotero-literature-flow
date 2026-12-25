@@ -476,7 +476,7 @@ var LiteratureFlow = (() => {
     async queue(){
       const tasks=[];
       for(const t of engine.state.tasks){const p=await Zotero.Items.getAsync(t.itemID);
-        tasks.push({...Object.fromEntries(['id','parent','stage','status','reason','mode','revision','attempts'].map(k=>[k,t[k]])),canRevalidate:t.status==='failed'&&/^output-/.test(t.reason||'')&&!!t.response,title:(typeof p?.getField==='function'&&p.getField('title'))||t.parent});
+        tasks.push({...Object.fromEntries(['id','parent','stage','status','reason','mode','revision','attempts'].map(k=>[k,t[k]])),canRevalidate:(t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed')&&!!t.response,title:(typeof p?.getField==='function'&&p.getField('title'))||t.parent});
       }
       return {role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,baselineCount:Object.keys(engine.state.baseline).length,connectionReady:!!config.baseURL.trim()&&!!config.model.trim(),contract:pack.id,tasks};
     },
@@ -517,6 +517,18 @@ var LiteratureFlow = (() => {
       const text=await api.markdown(args,recursive),{FilePicker}=ChromeUtils.importESModule('chrome://zotero/content/modules/filePicker.mjs');
       const fp=new FilePicker();fp.init(win,'导出综合笔记 Markdown',fp.modeSave);fp.appendFilter('Markdown','*.md');fp.defaultString='literature-flow-notes.md';
       if(await fp.show()!==fp.returnCancel)await IOUtils.writeUTF8(fp.file,text);
+    },
+    async diagnoseTask(id){
+      const t=engine.state.tasks.find(t=>t.id===id);if(!t)throw new Error('任务不存在');
+      const envelope=t.response?await read(t.response):null;
+      const result={stage:t.stage,status:t.status,reason:t.reason,saved:!!envelope,missingSections:[],source:null};
+      if(!envelope)return result;
+      if(t.reason==='output-missing-sections')result.missingSections=C.missingSections(C.cleanResponseText(envelope.response),pack.stages[t.stage].sections);
+      if(t.reason==='review-source-changed'){
+        try{const item=await get(t.itemID),current=await input(item,t.stage,pack);result.source={same:C.comparableInput(current,envelope.input),oldChars:envelope.input?.text?.length||0,currentChars:current.text?.length||0,samePDF:!!current.pdfKey&&current.pdfKey===envelope.input?.pdfKey};}
+        catch(e){result.source={error:/^(waiting|review)-[a-zA-Z0-9-]+$/.test(e.message||'')?e.message:'无法读取当前来源'};}
+      }
+      return result;
     },
     async taskAction(ids,action){return engine.taskAction(ids,action);},
     async view(args,recursive){

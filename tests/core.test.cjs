@@ -261,3 +261,24 @@ test('source-change review can be explicitly retried without deleting its saved 
  const f=fixture(paper({extra:''}));await f.e.plan(f.item,1);const t=f.e.state.tasks[0];t.status='waiting';t.reason='review-source-changed';t.response='old-response';f.responses.set('old-response',{text:'original'});const generation=t.generation;
  assert.equal(await f.e.taskAction([t.id],'retry'),1);assert.equal(t.generation,generation+1);assert.deepEqual(f.responses.get('old-response'),{text:'original'});await f.e.step();assert.equal(t.status,'completed');assert.equal(f.calls,1);assert.equal(f.commits,1);
 });
+
+test('source comparison tolerates only identical submitted text and page breaks for the same PDF',()=>{
+ const old={mode:'PDF_TEXT',pdfKey:'PDF00001',text:'part one\fpart two',hash:'old'};
+ assert(C.comparableInput(old,{...old,text:'part one part two',hash:'new'}));
+ assert(!C.comparableInput(old,{...old,text:'part one part changed',hash:'new'}));
+ assert(!C.comparableInput(old,{...old,pdfKey:'PDF00002',hash:'new'}));
+ assert(!C.comparableInput(old,{...old,mode:'MINERU_TEXT',hash:'new'}));
+ assert(!C.comparableInput({...old,mode:'MINERU_TEXT',attachmentKey:'A'},{...old,mode:'MINERU_TEXT',attachmentKey:'B',hash:'new'}));
+});
+test('cached response survives harmless page break changes without another inference',async()=>{
+ const f=fixture(paper({extra:''}));await f.e.plan(f.item,1);let checks=0;f.p.input=async()=>({text:++checks===1?'first\fsecond':'first second',hash:'hash'+checks,mode:'PDF_TEXT',pdfKey:'PDF00001',complete:true});
+ await f.e.step();assert.equal(f.e.state.tasks[0].status,'completed');assert.equal(f.calls,1);assert.equal(f.commits,1);
+});
+test('diagnosis lists missing or empty required sections without accepting them',()=>{
+ const text='## Alpha\nBody\n## Beta\n## Gamma\nOther body';assert.deepEqual(C.missingSections(text,['Alpha','Beta','Gamma','Delta']),['Beta','Delta']);
+});
+test('source review can revalidate saved response without another model request',async()=>{
+ const f=fixture(paper({extra:''}));await f.e.plan(f.item,1);const t=f.e.state.tasks[0];let n=0;f.p.input=async()=>({text:++n===1?'old text':'new text',hash:'h'+n,mode:'PDF_TEXT',pdfKey:'PDF00001',complete:true});
+ await f.e.step();assert.equal(t.reason,'review-source-changed');assert.equal(f.calls,1);f.p.input=async()=>({text:'old text',hash:'h3',mode:'PDF_TEXT',pdfKey:'PDF00001',complete:true});
+ assert.equal(await f.e.taskAction([t.id],'revalidate'),1);await f.e.step();assert.equal(t.status,'completed');assert.equal(f.calls,1);assert.equal(f.commits,1);
+});

@@ -92,6 +92,26 @@ async function operateTasks(ids,action){
   if(action==='retry'&&!confirm(`重新请求 ${ids.length} 个任务？将使用当前来源调用模型，已有笔记保留。`))return;
   try{const count=await api.taskAction(ids,action);for(const id of ids)selectedTasks.delete(id);queueSignature='';message(`${action==='cancel'?'已取消':action==='refresh'?'已安排重新检查':action==='revalidate'?'已排队检查已存结果（不调用模型）':'已重新排队'} ${count} 个任务。已有笔记保留。`);await refreshQueue();}catch(e){message(e.message||String(e));}
 }
+function needsAttention(t){return t.status==='failed'||t.status==='waiting'&&(/^(review-|waiting-(pdf|local-pdf|fulltext|main-pdf))/.test(t.reason||''));}
+async function showProblem(t){
+  const box=$('problemDetails');box.hidden=false;box.textContent='正在检查已保存结果…';
+  try{const d=await api.diagnoseTask(t.id),lines=[t.title+' · '+t.stage,reasonLabels[t.reason]||t.reason||'需要处理'];
+    if(!d.saved)lines.push('没有可用的已存模型结果。');
+    else if(t.reason==='output-missing-sections')lines.push(d.missingSections.length?'缺失或没有正文的必需章节：\n'+d.missingSections.map(x=>'• '+x).join('\n'):'所需章节均可识别；可尝试检查已存结果。');
+    else if(t.reason==='review-source-changed'&&d.source){if(d.source.error)lines.push('当前来源：'+(reasonLabels[d.source.error]||d.source.error));else lines.push('PDF 附件：'+(d.source.samePDF?'相同':'不同')+'；已保存 / 当前正文：'+d.source.oldChars+' / '+d.source.currentChars+' 字符。',d.source.same?'正文一致或仅分页符不同；可以检查已存结果。':'正文或来源有变化；核对后可重新请求。');}
+    else lines.push('请按任务原因处理；已保存的结果与原有笔记不会被此检查修改。');box.textContent=lines.join('\n');
+  }catch(e){box.textContent='无法检查：'+(e.message||String(e));}
+}
+function renderProblems(){
+  const list=$('problemList'),problems=(queueState?.tasks||[]).filter(needsAttention);list.replaceChildren();$('problemSummary').textContent=problems.length?`${problems.length} 个任务需要关注。可先查看原因和已存结果。`:'目前没有需要处理的任务。';
+  for(const t of problems){const row=make('div');row.className='problem-row';const info=make('div'),title=make('strong'),reason=make('div');title.textContent=t.title+' · '+t.stage;reason.className='hint';reason.textContent=reasonLabels[t.reason]||t.reason||'需要处理';info.append(title,reason);const actions=make('div');actions.className='buttons';
+    const add=(label,fn,disabled=false)=>{const b=make('button');b.textContent=label;b.disabled=disabled;b.addEventListener('click',fn);actions.appendChild(b);};
+    add('查看原因',()=>showProblem(t));const locked=queueState.paused||queueState.role!=='executor';
+    if(t.canRevalidate)add('检查已存结果',()=>operateTasks([t.id],'revalidate'),locked);
+    if(retryable(t))add('重新请求',()=>operateTasks([t.id],'retry'),locked);
+    row.append(info,actions);list.appendChild(row);
+  }
+}
 function renderQueue(){
   renderTaskFilters();const rows=visibleTasks();selectionState();$('tasks').replaceChildren();
   if(!rows.length){const tr=make('tr'),td=make('td');td.colSpan=8;td.className='empty';td.textContent=queueState?.tasks.length?'没有匹配的任务':'暂无任务。新任务将在这里显示，历史结果不会批量重跑。';tr.appendChild(td);$('tasks').appendChild(tr);return;}
@@ -136,7 +156,7 @@ async function refreshQueue(){
   if(queueBusy)return;queueBusy=true;
   try{queueState=await api.queue();renderAutomation();const roles={executor:'执行端','reader-standby':'阅读 / 待机',disabled:'停用'};
     $('state').textContent=`角色：${roles[queueState.role]} · ${queueState.paused?'已暂停':'运行中'} · 自动化：${queueState.auto?'开启':'关闭'} · 历史基线：${queueState.baseline?'已建立':'未建立'}`;
-    const signature=JSON.stringify(queueState);if(signature!==queueSignature){queueSignature=signature;renderQueue();}else selectionState();
+    const signature=JSON.stringify(queueState);if(signature!==queueSignature){queueSignature=signature;renderProblems();renderQueue();}else selectionState();
   }finally{queueBusy=false;}
 }
 for(const button of document.querySelectorAll('[data-task-filter]'))button.addEventListener('click',()=>{taskFilter=button.dataset.taskFilter;renderQueue();});
