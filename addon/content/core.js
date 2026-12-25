@@ -87,6 +87,14 @@ var LFCore = (() => {
     if(leaked)text=text.slice(leaked.index+leaked[0].length).trim();
     return text.replace(/^(\s*#{1,6}\s+(?:\d+[.)、：:]\s*)?Statistical and Methodological)\s+App\s+appraisal\s*$/gim,'$1 Appraisal');
   }
+  function validateMinerUCache(source,manifest,content,parentKey,pdfKey){
+    if(!source||source.kind!=='llm-for-zotero/mineru-cache-source'||source.version!==2||source.parentItemKey!==parentKey||source.attachmentKey!==pdfKey)throw new Error('缓存来源与所选文献或 PDF 不一致');
+    const total=manifest?.totalPages;
+    if(!Number.isInteger(total)||total<1||total>10000||!Array.isArray(content))throw new Error('缓存页数信息无效');
+    const pages=new Set(content.map(x=>x?.page_idx).filter(n=>Number.isInteger(n)&&n>=0&&n<total));
+    if(!pages.size)throw new Error('缓存没有可核对的页面信息');
+    return {total,pages:pages.size};
+  }
   function recoverL3TagJSON(text,pack) {
     // L3 already contains a mandatory, human-readable evidence decision. If a
     // stopped response contains every required section but omits both boundary
@@ -277,7 +285,7 @@ var LFCore = (() => {
         const r=rating(item.extra,item.tags,this.state.tagAdapter),found=inspect(item,this.pack,this.state.tasks);
         if(!target(r)||found.L1.state!=='missing'){await this.save();return false;}
         let existing=this.state.tasks.find(t=>t.scope===item.scope&&t.parent===item.key&&t.stage==='L1'&&t.revision===0);
-        if(existing?.status==='cancelled'&&existing.reason==='user'){
+        if(existing?.status==='cancelled'&&existing.reason==='user'&&this.state.reviveCancelledOnPDF!==false){
           existing.status='queued';existing.reason='pdf-added';existing.mode='automatic';existing.generation++;existing.attempts=0;existing.nextAt=0;delete existing.response;delete existing.cachedOnly;
           await this._plan(item,target(r),'automatic',false,false);
         }else if(existing?.status==='waiting'&&/^waiting-/.test(existing.reason||'')){existing.nextAt=0;existing.lastCheckedAt=0;if(existing.reason==='waiting-pdf'){existing.status='queued';existing.reason='pdf-added-recheck';}}
@@ -353,6 +361,7 @@ var LFCore = (() => {
         // keep the head of a large waiting queue from ever reaching later work.
         t=candidates.find(t=>t.cachedOnly) || candidates.reduce((old,current)=>!old || (current.lastCheckedAt||0)<(old.lastCheckedAt||0)?current:old,null);
         if(!t)return false;
+        this.lastSteppedTask=t;
         t.lastCheckedAt=this.p.now();
         generation=t.generation;
         let item=await this.p.get(t.itemID);
@@ -375,6 +384,7 @@ var LFCore = (() => {
           if(input.text.length>this.pack.maxInputChars) throw new Error('waiting-fulltext-too-long');
           if(!this.valid(t,await this.p.get(t.itemID),generation)) return true;
           t.status='running';t.attempts++;t.reason='';await this.save();
+          if(this.p.onTaskChange)try{await this.p.onTaskChange(t);}catch{}
           const response=await this.p.request(item,t.stage,input,this.pack);
           envelope={response,input,generation,contract:this.pack.id,dependencies:dependencies.map(s=>stageIdentity(found[s]))};
           // Persist before validation. A startup recovery also discovers this deterministic path.
@@ -427,6 +437,6 @@ var LFCore = (() => {
       await this.save();
     }
   }
-  return {stages,escape,visible,rating,target,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput};
+  return {stages,escape,visible,rating,target,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
 })();
 if (typeof module !== 'undefined') module.exports = LFCore;

@@ -282,3 +282,14 @@ test('source review can revalidate saved response without another model request'
  await f.e.step();assert.equal(t.reason,'review-source-changed');assert.equal(f.calls,1);f.p.input=async()=>({text:'old text',hash:'h3',mode:'PDF_TEXT',pdfKey:'PDF00001',complete:true});
  assert.equal(await f.e.taskAction([t.id],'revalidate'),1);await f.e.step();assert.equal(t.status,'completed');assert.equal(f.calls,1);assert.equal(f.commits,1);
 });
+
+test('PDF arrival keeps user-cancelled tasks cancelled when the policy is disabled',async()=>{
+ const f=fixture(paper({extra:''}));await f.e.baseline([f.item]);f.e.state.auto=true;f.e.state.pdfSeen={};f.e.state.reviveCancelledOnPDF=false;await f.e.plan(f.item,1,'automatic');const t=f.e.state.tasks[0];await f.e.taskAction([t.id],'cancel');await f.e.observePDF(f.item,'NEWPDF01');assert.equal(t.status,'cancelled');assert.equal(f.calls,0);
+ f.e.state.reviveCancelledOnPDF=true;await f.e.observePDF(f.item,'NEWPDF02');assert.equal(t.status,'queued');
+});
+
+test('MinerU cache must match paper and PDF keys and report valid page coverage',()=>{
+ const source={kind:'llm-for-zotero/mineru-cache-source',version:2,parentItemKey:'PAPER001',attachmentKey:'PDF00001'},manifest={totalPages:3},content=[{page_idx:0},{page_idx:1},{page_idx:2}];
+ assert.deepEqual(C.validateMinerUCache(source,manifest,content,'PAPER001','PDF00001'),{total:3,pages:3});
+ assert.throws(()=>C.validateMinerUCache(source,manifest,content,'PAPER002','PDF00001'),/不一致/);assert.throws(()=>C.validateMinerUCache(source,manifest,content,'PAPER001','PDF00002'),/不一致/);assert.throws(()=>C.validateMinerUCache(source,manifest,[],'PAPER001','PDF00001'),/页面/);
+});

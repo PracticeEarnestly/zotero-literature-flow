@@ -2,11 +2,12 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Literature Flow</title><meta charset="utf-8"/><link rel="stylesheet" href="panel.css"/></head>
 <body>
-<header><span class="eyebrow">LITERATURE FLOW · 0.6.2 PREVIEW</span><h1>文献工作流</h1><p>按评分自动补齐 L1–L3，进度与操作集中在任务表。</p></header>
+<header><span class="eyebrow">LITERATURE FLOW · 0.7.1 PREVIEW</span><h1>文献工作流</h1><p>按评分自动补齐 L1–L3，进度与操作集中在任务表。</p></header>
 <main>
 <section id="automationSection" aria-labelledby="automationHeading">
 <div class="automation-top"><div><h2 id="automationHeading">自动处理文献</h2><p id="automationStatus" class="automation-status" role="status">正在读取状态…</p><p id="automationHint" class="hint"></p></div><button id="automationToggle" class="primary" disabled="disabled">正在读取…</button></div>
 <p id="automationHistory" class="history-note"></p>
+<label class="inline"><input id="reviveCancelledOnPDF" type="checkbox"/> 新增 PDF 时恢复我已取消的任务</label><p class="hint">关闭后，已取消任务保持取消；你仍可手动重新提交。此设置在 P520 执行端生效。</p>
 <div class="rules"><p><strong>何时处理</strong><span>新增文献、已有文献新添主文 PDF，或实际修改评分时</span></p><p><strong>处理到哪一级</strong><span>未评分 / 0–1 星 → L1；2–4 星 → L2；5 星 → L3</span></p><p><strong>如何避免重复</strong><span>已有有效结果会跳过；待核对结果和不完整全文会等待</span></p></div>
 <div class="buttons"><button id="showTasks">查看任务</button><span id="automationCounts" class="hint"></span></div>
 <details id="exclusionSettings" class="exclusion-settings"><summary id="exclusionSummary">自动排除 · 正在读取…</summary>
@@ -59,9 +60,9 @@
 <section><h2>当前选择</h2><label class="inline"><input id="recursive" type="checkbox"/> 包含子分类</label>
 <div class="buttons"><button id="refresh">检查缺失 / 刷新预览</button><select id="level"><option value="0">按评分</option><option value="1">L1</option><option value="2">L2</option><option value="3">L3</option></select><button id="fill">补齐缺失</button><button id="repair">仅修复标签</button><button id="retry">重试失败任务</button><button id="cancel">取消所选文献的任务</button></div>
 <div class="buttons"><button id="regenerate">重新生成指定级别…</button><button id="protect">创建旧 Note 保护副本…</button><button id="report">导出只读报告</button><button id="consolidate">整合并清理分散笔记…</button><button id="exportMarkdown">导出综合笔记 Markdown</button></div>
-<p id="summary" class="hint"></p><p class="hint">阅读／待机设备右键选择补齐任务时，请求通过 Zotero 同步交给 P520；本机不运行模型。</p><div class="tablewrap"><table><thead><tr><th>文献</th><th>评分</th><th>L1 / L2 / L3</th><th>自动规则</th><th>输入</th></tr></thead><tbody id="items"></tbody></table></div>
+<p id="summary" class="hint"></p><p class="hint">阅读／待机设备右键选择补齐任务时，请求及状态通过 Zotero 同步，可能延迟；本机不运行模型。</p><div class="tablewrap"><table><thead><tr><th>文献</th><th>评分</th><th>L1 / L2 / L3</th><th>自动规则</th><th>输入</th></tr></thead><tbody id="items"></tbody></table></div>
 <section id="mergePreviewSection" class="subsection" hidden="hidden"><h2>合并版本预览</h2><p id="mergePreviewSummary" class="hint"></p><div id="mergeProgress" class="progress-panel" hidden="hidden" role="status" aria-live="polite"><strong id="mergeProgressLabel">准备合并…</strong><progress id="mergeProgressBar" max="1" value="0"></progress><span id="mergeProgressCount" class="hint"></span></div><div class="tablewrap"><table><thead><tr><th>文献</th><th>级别</th><th>候选笔记</th><th>用于排序的时间</th><th>选择依据</th><th>处理结果</th></tr></thead><tbody id="mergePreviewRows"></tbody></table></div><div class="buttons"><button id="mergeApply" class="primary">确认合并并移入回收站</button><button id="mergeClose">关闭预览</button></div></section>
-<details><summary>确认主文 PDF 与已保存的 MinerU 文本</summary><p class="hint">仅单篇选择可绑定。请先检查 Markdown 确实来自该 PDF 且完整；本版本只发送文字。</p><pre id="attachments"></pre><div class="grid"><label>PDF 附件 key<input id="pdfKey"/></label><label>Markdown/HTML 附件 key（可留空）<input id="markdownKey"/></label></div><button id="bind">确认来源并绑定</button></details>
+<details><summary>PDF 附件与 MinerU 来源</summary><p class="hint">请选择单篇文献。显示本机文件和 Zotero 索引情况。来源绑定只保存在当前设备；如由 P520 执行，请在 P520 上绑定。页数覆盖不能证明 OCR 的科学准确性。</p><pre id="attachments"></pre><div class="grid"><label>主文 PDF<select id="pdfKey"></select></label><label>已有 Markdown/HTML（可留空）<select id="markdownKey"></select></label></div><button id="bind">确认来源并绑定</button><div class="grid"><label>MinerU 缓存 ZIP<select id="cacheKey"></select></label></div><div class="buttons"><button id="previewCache">检查缓存与页数</button><button id="importCache" disabled="disabled">确认导入并绑定全文</button></div><p id="cacheStatus" class="hint" role="status">缓存须包含同一文献及 PDF 的来源信息；原 PDF 和 ZIP 会保留。</p></details>
 </section>
 <p id="message" role="status" aria-live="polite"></p>
 <footer>预览版本：构建与模拟测试不等于 Zotero 实机验收。普通 Note 在停用插件后仍可阅读。</footer>
