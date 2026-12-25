@@ -64,7 +64,7 @@ async function renderSourceCatalog(){
   fill(pdf,rows.filter(a=>a.type==='application/pdf'),'请选择主文 PDF',previous[0]);fill(md,rows.filter(a=>a.markdown),'不绑定全文文本',previous[1]);fill(cache,rows.filter(a=>a.cache),'请选择 MinerU ZIP',previous[2]);
   if(!pdf.value){const candidate=rows.filter(a=>a.type==='application/pdf'&&!a.link&&a.available&&!a.supplementary);if(candidate.length===1)pdf.value=candidate[0].key;}
   $('attachments').textContent=rows.length?rows.map(a=>{const type=a.type==='application/pdf'?'PDF':a.cache?'MinerU 缓存':a.markdown?'文本':'其他';const local=a.link?'网页链接':a.available?'本机可用':'本机未下载';const pages=a.pages&&Number.isFinite(a.pages.total)?` · 索引 ${a.pages.indexedPages??'?'} / ${a.pages.total} 页`:'';return `${type} · ${a.title||a.key} · ${local}${pages}${a.textChars===0?' · 无可读全文，可能为扫描件':''}${a.supplementary?' · 可能为补充材料':''}`;}).join('\n'):'请选择一篇文献以检查附件。';
-  cachePreview=null;$('importCache').disabled=true;$('bind').disabled=queueState?.role!=='executor';
+  clearCachePreview();$('cacheStatus').textContent='请选择 PDF 和缓存，然后检查来源与页数。';$('bind').disabled=queueState?.role!=='executor';
 }
 async function refresh(){
   latest=await api.view(args,$('recursive').checked);
@@ -160,7 +160,7 @@ $('automationToggle').addEventListener('click',async()=>{
   }catch(e){message(e.message||String(e));}
   finally{automationBusy=false;await refreshQueue();}
 });
-$('reviveCancelledOnPDF').addEventListener('change',async e=>{try{await api.setPDFCancelPolicy(e.target.checked);message(e.target.checked?'新 PDF 到达时可恢复已取消任务。':'新 PDF 到达后，已取消任务保持取消。');await refreshQueue();}catch(err){message(err.message||String(err));await refreshQueue();}});
+$('reviveCancelledOnPDF').addEventListener('change',async e=>{try{await api.setPDFCancelPolicy(e.target.checked);message(e.target.checked?'新增 PDF 或评分变化时可自动恢复已取消任务。':'自动触发不会恢复已取消任务；你仍可手动重新提交。');await refreshQueue();}catch(err){message(err.message||String(err));await refreshQueue();}});
 $('showTasks').addEventListener('click',()=>{$('queueSection').scrollIntoView({behavior:'smooth'});document.querySelector('[data-task-filter].active')?.focus({preventScroll:true});});
 async function refreshQueue(){
   if(queueBusy)return;queueBusy=true;
@@ -218,9 +218,15 @@ async function runWorkflowAction(action,refreshFirst=true){
 }
 for(const action of ['fill','repair','retry','cancel','regenerate','protect'])$(action).addEventListener('click',()=>runWorkflowAction(action));
 button('bind',async()=>{if(!$('pdfKey').value)throw new Error('请选择主文 PDF');if(confirm('确认所选全文来自该主文 PDF，并且正文完整？仅发送文字，不发送图像。')){await api.bind(args,$('pdfKey').value,$('markdownKey').value);message('来源绑定已保存');}});
-for(const id of ['pdfKey','cacheKey'])$(id).addEventListener('change',()=>{cachePreview=null;$('importCache').disabled=true;$('cacheStatus').textContent='请选择 PDF 和缓存，然后检查来源与页数。';});
-$('previewCache').addEventListener('click',async()=>{try{const preview=await api.previewMinerU(args,$('pdfKey').value,$('cacheKey').value);cachePreview=preview;$('importCache').disabled=queueState?.role!=='executor';$('cacheStatus').textContent=`来源键匹配 · 缓存含 ${preview.pages}/${preview.total} 页内容 · PDF 总页数 ${preview.pdfPages??'未知'} · ${preview.characters.toLocaleString('zh-CN')} 字符。请人工检查正文与完整性，OCR 可能出错。`;}catch(e){cachePreview=null;$('importCache').disabled=true;$('cacheStatus').textContent=e.message||String(e);}});
-$('importCache').addEventListener('click',async()=>{if(!cachePreview)return;if(!confirm('确认缓存来自所选 PDF，已核对正文及页数，并同意导入 Markdown 附件和绑定为全文？原 PDF 和 ZIP 将保留。'))return;try{const r=await api.importMinerU(args,cachePreview.token);message('已导入并绑定 MinerU 全文：'+r.markdownKey);await refresh();}catch(e){message(e.message||String(e));}});
+function clearCachePreview(){cachePreview=null;$('importCache').disabled=true;$('cacheOverride').checked=false;$('cacheOverrideLabel').hidden=true;$('cacheExcerptSection').hidden=true;$('cacheExcerpt').textContent='';$('cacheProvenance').textContent='';}
+function updateCacheImport(){const needs=cachePreview&&(cachePreview.missingCount>0||!cachePreview.pdfPages);$('importCache').disabled=!cachePreview||queueState?.role!=='executor'||!!needs&&!$('cacheOverride').checked;}
+for(const id of ['pdfKey','cacheKey'])$(id).addEventListener('change',()=>{clearCachePreview();$('cacheStatus').textContent='请选择 PDF 和缓存，然后检查来源与页数。';});
+$('cacheOverride').addEventListener('change',updateCacheImport);
+$('previewCache').addEventListener('click',async()=>{clearCachePreview();try{const preview=await api.previewMinerU(args,$('pdfKey').value,$('cacheKey').value);cachePreview=preview;const needs=preview.missingCount>0||!preview.pdfPages;$('cacheOverrideLabel').hidden=!needs;
+ const missing=preview.missingCount?` · 未发现内容记录 ${preview.missingCount} 页：${preview.missingPages.join('、')}${preview.missingCount>preview.missingPages.length?'…':''}（可能为空白页或未解析）`:'';$('cacheStatus').textContent=`来源键匹配 · 缓存含 ${preview.pages}/${preview.total} 页内容${missing} · PDF 总页数 ${preview.pdfPages??'未知'} · ${preview.characters.toLocaleString('zh-CN')} 字符。${needs?'须先人工核对并勾选确认才能导入。':''}`;
+ const displayDate=value=>{const d=new Date(value);return value&&!Number.isNaN(d.getTime())?d.toLocaleString('zh-CN',{hour12:false}):'未知';};$('cacheProvenance').textContent=`缓存记录的原文件：${preview.sourceFilename||'未知'}；缓存解析时间：${displayDate(preview.parsedAt)}；当前 PDF 修改时间：${displayDate(preview.pdfModified)}。附件键与页数匹配不能证明缓存生成后 PDF 未被替换；请核对原文，OCR 可能出错。`;
+ $('cacheExcerpt').textContent=preview.excerpt+(preview.truncated?'\n\n……以下内容未在此显示':'');$('cacheExcerptSection').hidden=false;updateCacheImport();}catch(e){clearCachePreview();$('cacheStatus').textContent=e.message||String(e);}});
+$('importCache').addEventListener('click',async()=>{if(!cachePreview)return;if(!confirm('附件键和页数不能证明缓存生成后 PDF 未被替换。确认已核对原文、OCR 正文和页数，并同意导入 Markdown 附件与绑定全文？原 PDF 和 ZIP 将保留。'))return;try{const r=await api.importMinerU(args,cachePreview.token,{confirmUnverified:$('cacheOverride').checked});message('已导入并绑定 MinerU 全文：'+r.markdownKey);await refresh();}catch(e){message(e.message||String(e));}});
 button('exportConfig',()=>api.exportConfig(window));
 button('importConfig',async()=>{if(confirm('导入后重置为待机，清除本机端点、密钥与来源绑定。继续？')){await api.importConfig(window);await loadSettings();message('已导入并重置为待机');}});
 $('consolidate').addEventListener('click',()=>openMergePreview());

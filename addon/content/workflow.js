@@ -4,6 +4,7 @@ var LiteratureFlow = (() => {
   let engine,pack,dir,config,observer,timer,stopped=false,writeChain=Promise.resolve(),automationEpoch=0,lastReconcileAt=0;
   const debounce=new Map(),menuIDs=[],panels=new Set(),controllers=new Set(),fulltextAttempts=new Map(),mineruPreviews=new Map();
   const defaults={baseURL:'',model:'Qwen3.6-27B-AWQ-Hermes-256K',allowedGroups:[],excludedTags:[],excludedCollectionKeys:[],debounceMs:2500,intervalMs:5000,reconcileMs:300000,fulltextRetryMs:900000,bindings:{}};
+  const isFilePDF=a=>!!a&&!a.deleted&&a.attachmentContentType==='application/pdf'&&a.attachmentLinkMode!==(Zotero.Attachments?.LINK_MODE_LINKED_URL??3)&&!C.supplementaryPDF(a.getField('title'));
   const requestPattern=/^LF:Request:L([123]):([0-9a-f-]{36})$/i;
   const remoteStatusPattern=/^LF:Remote:L([123]):([0-9a-f-]{36}):(queued|running|waiting|failed|review)$/i;
   const uuid=()=>Services.uuid.generateUUID().toString().replace(/[{}]/g,'');
@@ -92,7 +93,7 @@ var LiteratureFlow = (() => {
       for(const parent of await Zotero.Items.getAll(lib.libraryID,true,false)){
         if(!parent?.isRegularItem?.()||parent.deleted||!allowed(parent))continue;
         const attachments=await Zotero.Items.getAsync(parent.getAttachments());
-        for(const pdf of attachments)if(pdf&&!pdf.deleted&&pdf.attachmentContentType==='application/pdf'&&!C.supplementaryPDF(pdf.getField('title')))rows.push({parent,pdf,scope:scope(parent.libraryID)});
+        for(const pdf of attachments)if(isFilePDF(pdf))rows.push({parent,pdf,scope:scope(parent.libraryID)});
       }
     }
     if(!engine.state.pdfSeen){
@@ -210,7 +211,7 @@ var LiteratureFlow = (() => {
     const coverage=C.validateMinerUCache(source,manifest,content,parent.key,pdf.key);if(!text.trim())throw new Error('缓存全文为空');
     let pdfPages=null;try{const pages=await Zotero.Fulltext.getPages(pdf.id);if(Number.isInteger(pages?.total)&&pages.total>0)pdfPages=pages.total;}catch{}
     if(pdfPages&&pdfPages!==coverage.total)throw new Error('缓存页数与 PDF 页数不一致，请人工核对');
-    return {text,total:coverage.total,pages:coverage.pages,pdfPages,pdfHash:await pdfDigest(pp),zipHash:await pdfDigest(zp)};
+    return {text,total:coverage.total,pages:coverage.pages,missingCount:coverage.missingCount,missingPages:coverage.missingPages,pdfPages,pdfHash:await pdfDigest(pp),zipHash:await pdfDigest(zp),sourceFilename:typeof source.sourceFilename==='string'?source.sourceFilename.slice(0,200):'',parsedAt:typeof source.parsedAt==='string'?source.parsedAt.slice(0,80):'',pdfModified:ps.lastModified};
   }
   async function mergeIdenticalPDFs(parent,pdfs,selected,candidates,guard){
     if(!guard || !guard() || !Zotero.Reader?._readers || Zotero.Sync?.Runner?.syncInProgress)return;
@@ -400,7 +401,7 @@ var LiteratureFlow = (() => {
         debounce.delete(id);
         try{
           const raw=await Zotero.Items.getAsync(id),items=await normalized(raw?[raw]:[]);
-          for(const item of items){await acceptRequests(item);await engine.observe(item);if(raw?.parentItemID&&raw.attachmentContentType==='application/pdf'&&!raw.deleted&&!C.supplementaryPDF(raw.getField('title')))await engine.observePDF(item,raw.key);}
+          for(const item of items){await acceptRequests(item);await engine.observe(item);if(raw?.parentItemID&&isFilePDF(raw))await engine.observePDF(item,raw.key);}
           for(const t of engine.state.tasks)if(t.status==='waiting' && /^waiting-/.test(t.reason||''))t.nextAt=0;
         }catch{Zotero.debug('[Literature Flow] notifier reconciliation failed');}
       },config.debounceMs));}
@@ -673,13 +674,14 @@ var LiteratureFlow = (() => {
     },
     async previewMinerU(args,pdfKey,zipKey){
       const items=await selected(args,false);if(items.length!==1)throw new Error('请选择一篇文献');const parent=await Zotero.Items.getAsync(items[0].id),atts=await Zotero.Items.getAsync(parent.getAttachments()),pdf=atts.find(a=>a.key===pdfKey),zip=atts.find(a=>a.key===zipKey),v=await inspectMinerU(parent,pdf,zip);
-      const token=uuid();mineruPreviews.set(token,{parent:parent.key,parentID:parent.id,scope:items[0].scope,pdf:pdf.key,zip:zip.key,pdfHash:v.pdfHash,zipHash:v.zipHash,at:Date.now()});return {token,pdfKey:pdf.key,zipKey:zip.key,total:v.total,pages:v.pages,pdfPages:v.pdfPages,characters:v.text.length};
+      const token=uuid();mineruPreviews.set(token,{parent:parent.key,parentID:parent.id,scope:items[0].scope,pdf:pdf.key,zip:zip.key,pdfHash:v.pdfHash,zipHash:v.zipHash,at:Date.now()});return {token,pdfKey:pdf.key,zipKey:zip.key,total:v.total,pages:v.pages,missingCount:v.missingCount,missingPages:v.missingPages,pdfPages:v.pdfPages,characters:v.text.length,excerpt:v.text.slice(0,12000),truncated:v.text.length>12000,sourceFilename:v.sourceFilename,parsedAt:v.parsedAt,pdfModified:v.pdfModified};
     },
-    async importMinerU(args,token){
+    async importMinerU(args,token,options={}){
       if(engine.state.role!=='executor')throw new Error('来源绑定保存在本机，请在 P520 执行端操作');
       const expected=mineruPreviews.get(token);if(!expected||Date.now()-expected.at>600000)throw new Error('预览已过期，请重新检查缓存');const items=await selected(args,false);if(items.length!==1||items[0].key!==expected.parent||items[0].id!==expected.parentID||items[0].scope!==expected.scope)throw new Error('文献已变更，请重新预览');
       const parent=await Zotero.Items.getAsync(items[0].id),atts=await Zotero.Items.getAsync(parent.getAttachments()),pdf=atts.find(a=>a.key===expected.pdf),zip=atts.find(a=>a.key===expected.zip),v=await inspectMinerU(parent,pdf,zip);
       if(v.pdfHash!==expected.pdfHash||v.zipHash!==expected.zipHash)throw new Error('PDF 或缓存已变化，请重新预览');
+      if((v.missingCount>0||!v.pdfPages)&&options.confirmUnverified!==true)throw new Error('缓存存在无内容记录的页面或 PDF 页数未知，请先人工核对并明确确认');
       const title='Literature Flow · MinerU text · '+pdf.key;let md=null;
       for(const a of atts.filter(a=>!a.deleted&&a.getField('title')===title)){const path=await a.getFilePathAsync();if(path&&await IOUtils.exists(path)&&hash(await IOUtils.readUTF8(path))===hash(v.text)){md=a;break;}}
       if(!md){const tempDir=PathUtils.join(dir,'tmp');await IOUtils.makeDirectory(tempDir,{ignoreExisting:true,permissions:0o700});const temp=PathUtils.join(tempDir,uuid()+'.md');

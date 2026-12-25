@@ -93,7 +93,8 @@ var LFCore = (() => {
     if(!Number.isInteger(total)||total<1||total>10000||!Array.isArray(content))throw new Error('缓存页数信息无效');
     const pages=new Set(content.map(x=>x?.page_idx).filter(n=>Number.isInteger(n)&&n>=0&&n<total));
     if(!pages.size)throw new Error('缓存没有可核对的页面信息');
-    return {total,pages:pages.size};
+    const missingPages=[];for(let n=0;n<total;n++)if(!pages.has(n)&&missingPages.length<50)missingPages.push(n+1);
+    return {total,pages:pages.size,missingCount:total-pages.size,missingPages};
   }
   function recoverL3TagJSON(text,pack) {
     // L3 already contains a mandatory, human-readable evidence decision. If a
@@ -312,6 +313,10 @@ var LFCore = (() => {
         if (force) revision=1+Math.max(0,...same.map(t=>t.revision),old.note?.record?.revision||0);
         const logical=[item.scope,item.key,stage,revision].join('/');
         let t=this.state.tasks.find(t=>t.logical===logical);
+        // When automatic restoration is disabled, an explicit cancellation
+        // remains authoritative across rating/exclusion changes as well as
+        // PDF events. Do not queue downstream stages behind that task.
+        if(mode==='automatic'&&this.state.reviveCancelledOnPDF===false&&t?.status==='cancelled'&&t.reason==='user')break;
         if (!t) {
           t={id:this.p.uuid(),logical,scope:item.scope,parent:item.key,itemID:item.id,stage,revision,mode,previous:force && old.note ? [old.note.key] : [],status:'queued',generation:0,attempts:0,contract:this.pack.id};
           this.state.tasks.push(t);

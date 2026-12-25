@@ -294,3 +294,21 @@ test('two-device simulated sync communicates request progress and completed note
 test('reader device cannot create a misleading local-only source binding',async()=>{
  const r=runtime(),f=installMinerUFixture(r);await r.start();await assert.rejects(()=>r.args.api.bind(r.args,'PDF00001',''),/执行端/);const preview=await r.args.api.previewMinerU(r.args,'PDF00001','ZIP00001');await assert.rejects(()=>r.args.api.importMinerU(r.args,preview.token),/执行端/);assert.equal(f.imports,0);
 });
+
+test('a PDF web link alone does not create a task but a real imported PDF does',async()=>{
+ const r=runtime();r.parent.getAttachments=()=>[];await r.start();await r.configure();await r.args.api.startAutomation();const web={...r.items.get(2),id:4,key:'WEBPDF01',attachmentLinkMode:3,getFilePathAsync:async()=>false};r.items.set(4,web);r.parent.getAttachments=()=>[4];runtime.lastObserver.notify('add','item',[4]);let i=r.timers.findIndex(t=>t.ms===2500);await r.timers.splice(i,1)[0].fn();assert.equal((await r.args.api.queue()).tasks.length,0);
+ const pdf={...r.items.get(2),id:5,key:'NEWPDF01',attachmentLinkMode:1};r.items.set(5,pdf);r.parent.getAttachments=()=>[4,5];runtime.lastObserver.notify('add','item',[5]);i=r.timers.findIndex(t=>t.ms===2500);await r.timers.splice(i,1)[0].fn();assert.equal((await r.args.api.queue()).tasks.length,2);
+});
+test('PDF web links added while paused do not trigger tasks during reconciliation',async()=>{
+ const r=runtime();r.parent.getAttachments=()=>[];await r.start();await r.configure();await r.args.api.startAutomation();await r.args.api.pause();const web={...r.items.get(2),id:4,key:'WEBPDF01',attachmentLinkMode:3,getFilePathAsync:async()=>false};r.items.set(4,web);r.parent.getAttachments=()=>[4];await r.args.api.startAutomation();assert.equal((await r.args.api.queue()).tasks.length,0);
+});
+
+test('partial MinerU coverage requires explicit override and identifies missing pages',async()=>{
+ const r=runtime(),f=installMinerUFixture(r);await r.start();await r.configure();f.entries['content_list.json']=JSON.stringify([{page_idx:0},{page_idx:2}]);const p=await r.args.api.previewMinerU(r.args,'PDF00001','ZIP00001');assert.equal(p.pages,2);assert.equal(p.missingCount,8);assert.deepEqual(plain(p.missingPages),[2,4,5,6,7,8,9,10]);assert(p.excerpt.includes('Verified OCR text'));await assert.rejects(()=>r.args.api.importMinerU(r.args,p.token),/明确确认/);await assert.rejects(()=>r.args.api.importMinerU(r.args,p.token,{confirmUnverified:'true'}),/明确确认/);assert.equal(f.imports,0);await r.args.api.importMinerU(r.args,p.token,{confirmUnverified:true});assert.equal(f.imports,1);
+});
+test('unknown PDF page count requires explicit override even with complete cache',async()=>{
+ const r=runtime(),f=installMinerUFixture(r);r.Zotero.Fulltext.getPages=async()=>({indexedPages:0,total:0});await r.start();await r.configure();const p=await r.args.api.previewMinerU(r.args,'PDF00001','ZIP00001');assert.equal(p.pdfPages,null);assert.equal(p.missingCount,0);await assert.rejects(()=>r.args.api.importMinerU(r.args,p.token),/页数未知/);assert.equal(f.imports,0);await r.args.api.importMinerU(r.args,p.token,{confirmUnverified:true});assert.equal(f.imports,1);
+});
+test('a new local linked-file PDF still triggers automatic work',async()=>{
+ const r=runtime();r.parent.getAttachments=()=>[];await r.start();await r.configure();await r.args.api.startAutomation();const pdf={...r.items.get(2),id:4,key:'LINKPDF1',attachmentLinkMode:2};r.items.set(4,pdf);r.parent.getAttachments=()=>[4];runtime.lastObserver.notify('add','item',[4]);const i=r.timers.findIndex(t=>t.ms===2500);await r.timers.splice(i,1)[0].fn();assert.equal((await r.args.api.queue()).tasks.length,2);
+});

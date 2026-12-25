@@ -290,6 +290,17 @@ test('PDF arrival keeps user-cancelled tasks cancelled when the policy is disabl
 
 test('MinerU cache must match paper and PDF keys and report valid page coverage',()=>{
  const source={kind:'llm-for-zotero/mineru-cache-source',version:2,parentItemKey:'PAPER001',attachmentKey:'PDF00001'},manifest={totalPages:3},content=[{page_idx:0},{page_idx:1},{page_idx:2}];
- assert.deepEqual(C.validateMinerUCache(source,manifest,content,'PAPER001','PDF00001'),{total:3,pages:3});
+ assert.deepEqual(C.validateMinerUCache(source,manifest,content,'PAPER001','PDF00001'),{total:3,pages:3,missingCount:0,missingPages:[]});
  assert.throws(()=>C.validateMinerUCache(source,manifest,content,'PAPER002','PDF00001'),/不一致/);assert.throws(()=>C.validateMinerUCache(source,manifest,content,'PAPER001','PDF00002'),/不一致/);assert.throws(()=>C.validateMinerUCache(source,manifest,[],'PAPER001','PDF00001'),/页面/);
+});
+
+test('disabled automatic restoration keeps cancellation on rating change and permits manual restart',async()=>{
+ const f=fixture(paper({extra:''}));await f.e.baseline([f.item]);f.e.state.auto=true;f.e.state.pdfSeen={};f.e.state.reviveCancelledOnPDF=false;await f.e.plan(f.item,1,'automatic');const t=f.e.state.tasks[0];await f.e.taskAction([t.id],'cancel');f.item.extra='rate: 2';await f.e.observe(f.item);assert.equal(t.status,'cancelled');assert.equal(f.e.state.tasks.length,1);await f.e.plan(f.item,2,'manual');assert.equal(t.status,'queued');assert.equal(t.mode,'manual');assert.equal(f.e.state.tasks.length,2);
+});
+test('default policy retains automatic restoration on rating change',async()=>{
+ const f=fixture(paper({extra:''}));await f.e.baseline([f.item]);f.e.state.auto=true;await f.e.plan(f.item,1,'automatic');const t=f.e.state.tasks[0];await f.e.taskAction([t.id],'cancel');f.item.extra='rate: 2';await f.e.observe(f.item);assert.equal(t.status,'queued');assert.equal(f.e.state.tasks.length,2);
+});
+
+test('disabled automatic restoration does not enqueue L3 behind a cancelled L2',async()=>{
+ const f=fixture(paper({extra:'rate: 2'}));await f.e.baseline([f.item]);f.e.state.auto=true;f.e.state.reviveCancelledOnPDF=false;await f.e.plan(f.item,2,'automatic');await f.e.step();const l2=f.e.state.tasks.find(t=>t.stage==='L2');await f.e.taskAction([l2.id],'cancel');f.item.extra='rate: 5';await f.e.observe(f.item);assert.equal(l2.status,'cancelled');assert.equal(f.e.state.tasks.some(t=>t.stage==='L3'),false);
 });
