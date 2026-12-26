@@ -2,7 +2,7 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Literature Flow</title><meta charset="utf-8"/><link rel="stylesheet" href="panel.css"/></head>
 <body>
-<header><span class="eyebrow">LITERATURE FLOW · 0.9.3 PREVIEW</span><h1>文献工作流</h1><p>按评分自动补齐 L1–L3，进度与操作集中在任务表。</p></header>
+<header><span class="eyebrow">LITERATURE FLOW · 0.10.0 PREVIEW</span><h1>文献工作流</h1><p>按评分自动补齐 L1–L3，进度与操作集中在任务表。</p></header>
 <main>
 <section id="automationSection" aria-labelledby="automationHeading">
 <div class="automation-top"><div><h2 id="automationHeading">自动处理文献</h2><p id="automationStatus" class="automation-status" role="status">正在读取状态…</p><p id="automationHint" class="hint"></p></div><button id="automationToggle" class="primary" disabled="disabled">正在读取…</button></div>
@@ -39,6 +39,12 @@
 <div id="problemList" class="problem-list"></div>
 <pre id="problemDetails" class="problem-details" hidden="hidden" aria-live="polite"></pre>
 </section>
+<section aria-labelledby="fulltextHeading">
+<h2 id="fulltextHeading">全文与 PDF</h2>
+<p id="fulltextStatus" class="queue-state" role="status">正在读取全文队列…</p>
+<div class="buttons"><button id="fulltextTasks">全文任务中心</button><button id="fulltextDuplicates">重复 PDF 与批注</button><button id="fulltextLogin">聚联登录</button></div>
+<p class="hint">勾选下方缺少 PDF 的任务，点击“获取所选全文”。已有全文记录的文献请到全文任务中心处理。额度用尽会保留任务，次日运行时自动重试。</p>
+</section>
 <section id="queueSection" aria-labelledby="queueHeading">
 <div class="queue-heading"><div><h2 id="queueHeading">任务队列</h2><p id="state" class="queue-state"></p></div><button id="queueRefresh" class="queue-refresh">刷新任务</button></div>
 <div class="queue-filter-panel">
@@ -57,7 +63,7 @@
 <div class="selection-toolbar">
 <label class="selection-toggle" for="selectTasks"><input id="selectTasks" type="checkbox"/><span>选择当前可操作任务</span></label>
 <span id="taskCount" class="selection-count" role="status"></span>
-<div class="selection-actions"><button id="refreshTasks">复查等待项</button><button id="checkSaved">检查已存结果</button><button id="retryTasks">重新请求</button><button id="cancelTasks" class="danger">取消所选</button></div>
+<div class="selection-actions"><button id="acquireMissing" disabled="disabled">获取所选全文</button><button id="refreshTasks">复查等待项</button><button id="checkSaved">检查已存结果</button><button id="retryTasks">重新请求</button><button id="cancelTasks" class="danger">取消所选</button></div>
 </div>
 <div class="buttons queue-options"><span class="queue-help">按论文分组，勾选只影响当前筛选内的阶段。每 3 秒刷新。</span><button id="archiveVisible">归档当前已结束任务</button><button id="cancelVisibleTasks" class="danger">取消当前未完成任务</button></div>
 <div class="tablewrap queuewrap"><table id="taskTable"><caption class="sr-only">按文献分组的本机任务</caption>

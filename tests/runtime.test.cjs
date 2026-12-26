@@ -1,7 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const pack=require('../addon/content/contracts/legacy.json');
 const plain=v=>JSON.parse(JSON.stringify(v));
-function runtime(){
+function runtime(acquisition){
  const files=new Map(),menus=[],timers=[],logins=[],items=new Map();let prefs='{}',args,saves=0,requests=0,commits=0,tx=false,timerID=0;
  const openedNotes=[],main={ZoteroPane:{getSelectedItems:()=>[parent],getSelectedCollection:()=>null,openNote:async(id,options)=>openedNotes.push({id,options})},openDialog:(url,name,features,a)=>{args=a;return {close(){}};}};
  const parent={id:1,key:'PAPER001',libraryID:1,dateAdded:'2026-10-22 01:00:00',deleted:false,tags:[],notes:[],isRegularItem:()=>true,getNotes:()=>parent.notes,getAttachments:()=>[2],getCollections:()=>[3],getCreators:()=>[{firstName:'A',lastName:'Author'}],getField:k=>({extra:'rate: 2',title:'Test paper'}[k]||''),getTags:()=>parent.tags.map(tag=>({tag})),hasTag:t=>parent.tags.includes(t),addTag:t=>{if(!parent.tags.includes(t))parent.tags.push(t);},removeTag:t=>{parent.tags=parent.tags.filter(tag=>tag!==t);},save:async()=>{assert(tx);saves++;}};
@@ -18,7 +18,7 @@ function runtime(){
  // Real SHA-256 behavior rather than a constant source identity.
  Components.classes['@mozilla.org/security/hash;1'].createInstance=()=>({SHA256:1,init(){this.h=crypto.createHash('sha256');},update(b){this.h.update(b);},finish(){return this.h.digest('latin1');}});
  const IOUtils={exists:async p=>files.has(p),read:async p=>Buffer.from(files.get(p)),copy:async(a,b)=>files.set(b,files.get(a)),readUTF8:async p=>{if(!files.has(p))throw new Error('not found');return files.get(p);},writeUTF8:async(p,v)=>files.set(p,v),makeDirectory:async()=>{},stat:async()=>({size:3,lastModified:123})};
- const context=vm.createContext({Zotero,Services,Components,IOUtils,PathUtils:path.posix,TextEncoder,AbortController,rootURI:'resource://test/',setTimeout:(fn,ms)=>{const id=++timerID;timers.push({id,fn,ms});return id;},clearTimeout:id=>{const index=timers.findIndex(t=>t.id===id);if(index>=0)timers.splice(index,1);},ChromeUtils:{importESModule:()=>({FilePicker:class{modeOpen=0;modeSave=1;returnCancel=1;file='/export.json';init(){}appendFilter(){}async show(){return 0;}}})},fetch:async(url,options)=>{assert(!tx);requests++;return {ok:true,json:async()=>url.endsWith('/models')?{data:[{id:'test'}]}:{choices:[{finish_reason:'stop',message:{content:'A supported finding.\nDATA_AVAILABILITY: NotReported\nDATA_ACCESSION: Not reported\nZOTERO_TAGS_JSON_START\n{"evidence":["Evidence:E2"]}\nZOTERO_TAGS_JSON_END'}}]}};}});
+ const context=vm.createContext({acquisition,Zotero,Services,Components,IOUtils,PathUtils:path.posix,TextEncoder,AbortController,rootURI:'resource://test/',setTimeout:(fn,ms)=>{const id=++timerID;timers.push({id,fn,ms});return id;},clearTimeout:id=>{const index=timers.findIndex(t=>t.id===id);if(index>=0)timers.splice(index,1);},ChromeUtils:{importESModule:()=>({FilePicker:class{modeOpen=0;modeSave=1;returnCancel=1;file='/export.json';init(){}appendFilter(){}async show(){return 0;}}})},fetch:async(url,options)=>{assert(!tx);requests++;return {ok:true,json:async()=>url.endsWith('/models')?{data:[{id:'test'}]}:{choices:[{finish_reason:'stop',message:{content:'A supported finding.\nDATA_AVAILABILITY: NotReported\nDATA_ACCESSION: Not reported\nZOTERO_TAGS_JSON_START\n{"evidence":["Evidence:E2"]}\nZOTERO_TAGS_JSON_END'}}]}};}});
  for(const f of ['lib/markdown-it.min.js','core.js','notes.js','workflow.js'])vm.runInContext(fs.readFileSync('addon/content/'+f,'utf8'),context,{filename:f});
  return {context,Zotero,Services,logins,files,items,menus,timers,parent,lib,collections,openedNotes,get requests(){return requests;},get saves(){return saves;},get commits(){return commits;},get args(){return args;},async start(){await context.LiteratureFlow.startup();menus[0].menus[0].menus[0].onCommand(null,{items:[parent]});},async configure(){await args.api.configure({role:'executor',baseURL:'http://localhost:9527/v1',model:'test'},'local-test-key');await args.api.resume();},async tick(){await timers.shift().fn();}};
 }
@@ -354,4 +354,33 @@ test('automatic shutdown preserves manual cancellation across later changes',asy
  r.parent.getField=k=>k==='extra'?'rate: 5':'Test';await r.args.api.resume();
  const tasks=(await r.args.api.queue()).tasks;await r.args.api.taskAction([tasks[0].id],'cancel');
  await r.args.api.disableAuto();assert.equal((await r.args.api.queue()).tasks[0].reason,'user');
+});
+
+test('handoff rechecks PDF, scope, cancellation, existing queue and pause before submission',async()=>{
+ let sent=0,known=false;
+ const link={sync:async()=>{},module:{permitted:()=>true,canSubmit:()=>!known,status:()=>({strategy:'test'}),
+   submit:items=>{sent+=items.length;return {skipped:0,queued:items.length};}}};
+ const r=runtime(link);await r.start();await r.configure();r.parent.getAttachments=()=>[];
+ const api=r.args.api;
+ await api.action(r.args,false,'fill',1);await r.tick();
+ const [missing]=await api.fulltextNeeds(),ids=[missing.taskID,missing.taskID];
+ assert.equal(sent,0);known=true;
+ await assert.rejects(api.acquireMissing(ids),/没有可提交/);
+ known=false;r.parent.getAttachments=()=>[2];
+ await assert.rejects(api.acquireMissing(ids),/没有可提交/);
+ r.parent.getAttachments=()=>[];r.parent.key='CHANGED';
+ await assert.rejects(api.acquireMissing(ids),/没有可提交/);r.parent.key=missing.parent;
+ assert.equal((await api.acquireMissing(ids)).queued,1);
+ await api.taskAction(ids,'cancel');await assert.rejects(api.acquireMissing(ids),/没有可提交/);
+ await api.pause();await assert.rejects(api.acquireMissing(ids),/恢复执行端/);
+ assert.equal(sent,1);assert.equal(r.requests,0);
+});
+test('backup preview is scoped to original parent, local only and read-only',async()=>{
+ const r=runtime();await r.start();await r.configure();r.parent.tags=['AI:L1'];
+ const row=(await r.args.api.auditRecent()).rows[0],io=r.context.IOUtils;
+ const note={key:'OLD',tags:['AI-Generated'],html:'AI 管家 - Real article\nSUMMARY: Article summary from a validated local backup.'};
+ const before=r.saves;io.exists=async()=>true;io.getChildren=async()=>['correct.json','wrong.json','bad.json'];
+ io.readUTF8=async file=>file==='bad.json'?'{':JSON.stringify({scope:file==='correct.json'?'user:123':'user:444',parent:r.parent.key,notes:[{...note,html:note.html+file}]});
+ const result=await r.args.api.backupSummaries(row);assert.equal(result.length,1);assert(result[0].endsWith('correct.json'));
+ assert.equal(r.requests,0);assert.equal(r.saves,before);
 });

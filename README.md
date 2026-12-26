@@ -1,8 +1,8 @@
 # Literature Flow for Zotero
 
-独立的 L1–L3 文献工作流插件，辅助原版 AI Butler。当前交付 **0.9.2**，详见[防漏检查、任务分组与故障恢复](docs/WORKFLOW_092.md)：P520 正式迁移的备份、历史审计和运行验证见 [正式迁移记录](docs/P520_PRODUCTION.md)。原版指作者发布的 AI Butler 5.1.0，插件包未经修改。
+**0.10.0 预览版**将 FullTextFlow 0.5.3 的全文获取、额度等待和重复 PDF 管理并入 Literature Flow。现有 AI Butler 可保留。详见[历史笔记与全文工作流](docs/FULLTEXT_0100.md)和[上一版工作流](docs/WORKFLOW_092.md)。
 
-[0.8.0 附件触发与 OCR 安全](docs/ATTACHMENT_CANCEL_OCR_SAFETY.md) · [0.7.1 附件、远程状态和取消策略](docs/PDF_REMOTE_CANCEL_PLAN.md) · [0.6.2 异常处理与来源校验](docs/PROBLEM_RECOVERY.md) · [0.6.1 PDF 网页链接识别](docs/PDF_WEB_LINKS.md) · [0.6.0 PDF 状态与恢复](docs/PDF_STATUS_DIAGNOSIS.md) · [下载 XPI](dist/zotero-literature-flow-0.9.2.xpi) · [SHA-256](dist/zotero-literature-flow-0.9.2.xpi.sha256) · [0.5.6 右键阅读 L1](docs/READ_L1_CONTEXT.md) · [0.5.5 跨设备手动提交](docs/REMOTE_MANUAL_REQUESTS.md) · [0.5.4 自动排除与右键快捷入口](docs/EXCLUSIONS_AND_CONTEXT_ACTIONS.md) · [0.5.3 输出校验恢复](docs/OUTPUT_VALIDATION_RECOVERY.md) · [0.5.2 任务队列界面优化](docs/TASK_QUEUE_UI.md) · [0.5.1 前置级别识别修复](docs/APPENDED_LEVEL_RECOVERY.md) · [0.5.0 自动 L1 补漏](docs/AUTO_L1_RECONCILIATION.md) · [0.4.9 已保存失败响应恢复](docs/FAILED_RESPONSE_RECOVERY.md) · [0.4.8 自动 L1 队列恢复](docs/AUTO_L1_RECOVERY.md) · [设计与实现](docs/DESIGN.md) · [AI 笔记合并设计](docs/AI_NOTE_MERGE_DESIGN.md) · [0.4.7 分类任务与进度](docs/COLLECTION_TASKS_AND_PROGRESS.md) · [0.4.6 实机验收](docs/GENERATION_AWARE_MERGE.md) · [验收记录](docs/VALIDATION.md) · [迁移与回滚](docs/MIGRATION.md)
+[0.8.0 附件触发与 OCR 安全](docs/ATTACHMENT_CANCEL_OCR_SAFETY.md) · [0.7.1 附件、远程状态和取消策略](docs/PDF_REMOTE_CANCEL_PLAN.md) · [0.6.2 异常处理与来源校验](docs/PROBLEM_RECOVERY.md) · [0.6.1 PDF 网页链接识别](docs/PDF_WEB_LINKS.md) · [0.6.0 PDF 状态与恢复](docs/PDF_STATUS_DIAGNOSIS.md) · [下载 XPI](dist/zotero-literature-flow-0.10.0.xpi) · [SHA-256](dist/zotero-literature-flow-0.10.0.xpi.sha256) · [0.5.6 右键阅读 L1](docs/READ_L1_CONTEXT.md) · [0.5.5 跨设备手动提交](docs/REMOTE_MANUAL_REQUESTS.md) · [0.5.4 自动排除与右键快捷入口](docs/EXCLUSIONS_AND_CONTEXT_ACTIONS.md) · [0.5.3 输出校验恢复](docs/OUTPUT_VALIDATION_RECOVERY.md) · [0.5.2 任务队列界面优化](docs/TASK_QUEUE_UI.md) · [0.5.1 前置级别识别修复](docs/APPENDED_LEVEL_RECOVERY.md) · [0.5.0 自动 L1 补漏](docs/AUTO_L1_RECONCILIATION.md) · [0.4.9 已保存失败响应恢复](docs/FAILED_RESPONSE_RECOVERY.md) · [0.4.8 自动 L1 队列恢复](docs/AUTO_L1_RECOVERY.md) · [设计与实现](docs/DESIGN.md) · [AI 笔记合并设计](docs/AI_NOTE_MERGE_DESIGN.md) · [0.4.7 分类任务与进度](docs/COLLECTION_TASKS_AND_PROGRESS.md) · [0.4.6 实机验收](docs/GENERATION_AWARE_MERGE.md) · [验收记录](docs/VALIDATION.md) · [迁移与回滚](docs/MIGRATION.md)
 
 多 PDF 自动选择和安全清理规则见 [PDF 处理说明](docs/PDF_SELECTION_AND_DUPLICATES.md)。
 
@@ -50,7 +50,7 @@
 
 ## 可复现构建
 
-需要现有 Node.js 和 Python 3；无需安装 npm 运行时依赖（包内包含 MIT 许可的 markdown-it 14.1.0），不需要创建新环境。
+使用 Node.js 24 或更高版本及 Python 3。构建时由 npm ci 安装固定版本的 TypeScript，Zotero 运行插件无需 Node.js。
 
 ```sh
 npm ci --ignore-scripts

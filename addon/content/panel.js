@@ -158,6 +158,7 @@ function selectionState(){
   $('archiveVisible').textContent=archiving?'归档当前已结束任务':'恢复当前归档';
   $('checkSaved').disabled=queueState?.paused||queueState?.role!=='executor'||!rows.some(t=>selectedTasks.has(t.id)&&t.canRevalidate);
   $('cancelTasks').disabled=!selectedTasks.size;
+  $('acquireMissing').disabled=acquiring||!queueState?.fulltext?.strategy||!rows.some(selectedMissing);
   $('cancelVisibleTasks').disabled=!rows.length;
   $('refreshTasks').disabled=queueState?.paused||queueState?.role!=='executor'||!rows.some(t=>selectedTasks.has(t.id)&&t.status==='waiting'&&/^waiting-/.test(t.reason||''));
   $('retryTasks').disabled=queueState?.paused||queueState?.role!=='executor'||!rows.some(t=>selectedTasks.has(t.id)&&retryable(t));
@@ -305,9 +306,28 @@ $('automationToggle').addEventListener('click',async()=>{
 });
 $('reviveCancelledOnPDF').addEventListener('change',async e=>{try{await api.setPDFCancelPolicy(e.target.checked);message(e.target.checked?'新增 PDF 或评分变化时可自动恢复已取消任务。':'自动触发不会恢复已取消任务；你仍可手动重新提交。');await refreshQueue();}catch(err){message(err.message||String(err));await refreshQueue();}});
 $('showTasks').addEventListener('click',()=>{$('queueSection').scrollIntoView({behavior:'smooth'});document.querySelector('[data-task-filter].active')?.focus({preventScroll:true});});
+let acquiring=false;
+function selectedMissing(t){return selectedTasks.has(t.id)&&!t.archived&&t.status==='waiting'&&t.reason==='waiting-pdf';}
+const fulltextWindows={fulltextTasks:'tasks',fulltextDuplicates:'duplicates',fulltextLogin:'login'};
+for(const [id,action] of Object.entries(fulltextWindows)){
+  $(id).addEventListener('click',async()=>{try{await api.openFulltext(action);}catch(e){message(e.message);}});
+}
+$('acquireMissing').addEventListener('click',async()=>{
+  const tasks=visibleTasks().filter(selectedMissing),count=new Set(tasks.map(paperKey)).size;
+  if(!count||acquiring||!confirm('按“'+queueState.fulltext.strategy+'”获取所选 '+count+' 篇全文？使用聚联时会向其提交文献检索信息。'))return;
+  acquiring=true;selectionState();
+  try{
+    const r=await api.acquireMissing(tasks.map(t=>t.id));
+    message('Zotero 获取 '+r.native+' 篇，已提交 '+r.queued+' 篇，等待额度 '+r.waitingQuota+' 篇，等待登录 '+r.waitingAuth+' 篇，失败 '+r.failed+' 篇，跳过 '+r.skipped+' 篇。');
+    await api.openFulltext('tasks');
+  }catch(e){message(e.message);}finally{acquiring=false;await refreshQueue();}
+});
 async function refreshQueue(){
   if(queueBusy)return;queueBusy=true;
   try{queueState=await api.queue();renderAutomation();const roles={executor:'执行端','reader-standby':'阅读 / 待机',disabled:'停用'};
+    const ft=queueState.fulltext;
+    $('fulltextStatus').textContent=ft.message||[ft.strategy,'未结束 '+ft.active+' 篇','其中等待额度 '+ft.quota+' 篇','失败 '+ft.failed+' 篇'].join(' · ');
+    for(const id of Object.keys(fulltextWindows))$(id).disabled=!ft.strategy;
     $('state').textContent=`角色：${roles[queueState.role]} · ${queueState.paused?'已暂停':'运行中'} · 自动化：${queueState.auto?'开启':'关闭'} · 历史基线：${queueState.baseline?'已建立':'未建立'}`;
     const signature=JSON.stringify(queueState);if(signature!==queueSignature){queueSignature=signature;renderProblems();renderQueue();}else selectionState();
   }finally{queueBusy=false;}

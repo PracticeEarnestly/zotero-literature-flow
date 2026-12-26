@@ -10,6 +10,12 @@ with zipfile.ZipFile(p) as z:
     assert m['applications']['zotero']['id']=='literatureflow@zotero.local'
     assert m['applications']['zotero']['update_url'].endswith('/updates.json')
     ET.fromstring(z.read('content/panel.xhtml'))
+    assert z.read('FullTextFlow-LICENSE')==(root/'fulltext/LICENSE').read_bytes()
+    assert z.read('content/fulltext/module.js')
+    assert [n for n in z.namelist() if n.endswith('manifest.json')]==['manifest.json']
+    for dialog in ('task-manager','duplicate-manager','auth-window'):
+        ET.fromstring(z.read(f'content/fulltext/{dialog}.xhtml'))
+        assert z.read(f'content/fulltext/{dialog}.js')
     pack=json.loads(z.read('content/contracts/legacy.json'))
     for stage in pack['stages'].values():assert hashlib.sha256(stage['rawPrompt'].encode()).hexdigest()==stage['rawSha256']
     patterns=[r'gh[pousr]_[A-Za-z0-9]{20,}',r'sk-[A-Za-z0-9_-]{20,}',r'http[s]?://(?:10\.[\d.]+|192\.168\.[\d.]+|172\.(?:1[6-9]|2\d|3[01])\.[\d.]+)',r'BEGIN (?:OPENSSH |RSA )?PRIVATE KEY']

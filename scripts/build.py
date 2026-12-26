@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Deterministic, dependency-free XPI builder. Never installs or touches a Zotero profile."""
+"""Deterministic XPI builder. Never installs or touches a Zotero profile."""
 from pathlib import Path
+from fulltext_build import compile_fulltext
 import hashlib, json, zipfile
 ROOT=Path(__file__).resolve().parents[1]
 manifest=json.loads((ROOT/'addon/manifest.json').read_text())
@@ -9,6 +10,7 @@ out=ROOT/'dist';out.mkdir(exist_ok=True)
 target=out/f'zotero-literature-flow-{version}.xpi'
 files=[p for p in (ROOT/'addon').rglob('*') if p.is_file() and not any(x in p.parts for x in ['vendor','icons','defaults'])]
 entries={str(p.relative_to(ROOT/'addon')):p.read_bytes() for p in files}
+compile_fulltext(ROOT,entries)
 entries['LICENSE']=(ROOT/'LICENSE').read_bytes()
 entries['NOTICE.md']=(ROOT/'NOTICE.md').read_bytes()
 with zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as z:

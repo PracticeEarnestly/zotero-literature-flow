@@ -114,7 +114,7 @@ var LiteratureFlow = (() => {
     retryAuditAt=Date.now()+300000;
     const {checked,historical,multiple,rows,at}=await auditRecent();
     if(!engine.canRun()||!engine.state.auto)return;
-    engine.state.lastAudit={format:2,at,checked,historical,multiple,gaps:rows.filter(r=>r.eligible).length,review:rows.filter(r=>r.issues.some(i=>/review|deleted|conflict|rating/.test(i))).length};
+    engine.state.lastAudit={format:2,at,checked,historical,multiple,fulltext:!!moduleLink?.module?.permitted(),gaps:rows.filter(r=>r.eligible).length,review:rows.filter(r=>r.issues.some(i=>/review|deleted|conflict|rating/.test(i))).length};
     await engine.save();
   }
   async function reconcilePDFs(){
@@ -524,6 +524,14 @@ var LiteratureFlow = (() => {
     const fp=new FilePicker();fp.init(win,save?'导出共享配置':'导入共享配置',save?fp.modeSave:fp.modeOpen);fp.appendFilter('JSON','*.json');fp.defaultString='literature-flow-config.json';
     return await fp.show()===fp.returnCancel?null:fp.file;
   }
+  const moduleLink=typeof acquisition==='undefined'?null:acquisition;
+  const canAcquire=()=>!stopped&&!!engine?.canRun();
+  const syncModule=()=>moduleLink?.sync();
+  function acquisitionModule(){
+    const ft=moduleLink?.module;
+    if(!canAcquire()||!ft?.permitted())throw new Error(moduleLink?.message||'请先恢复执行端');
+    return ft;
+  }
   const api={
     async settings(){return {config:{...config,bindings:undefined},role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,contract:pack.id};},
     async openL1(args){
@@ -577,7 +585,26 @@ var LiteratureFlow = (() => {
       await pane.selectItem(current.id);pane.document?.defaultView?.focus();
     },
     async fillAudit(rows){return engine.fillAudit(rows);},
-    // Local read-only handoff for a future integrated acquisition module.
+    async openFulltext(action){return acquisitionModule().open(action);},
+    async acquireMissing(taskIDs){
+      const ft=acquisitionModule(),ids=new Set(taskIDs),parents=new Map();
+      for(const t of engine.state.tasks){
+        if(!ids.has(t.id)||t.status!=='waiting'||t.reason!=='waiting-pdf'||t.archived)continue;
+        const raw=await Zotero.Items.getAsync(t.itemID);
+        if(!raw?.isRegularItem?.()||raw.deleted||!allowed(raw)||raw.key!==t.parent||
+           scope(raw.libraryID)!==t.scope||!ft.canSubmit(raw)||t.status!=='waiting'||t.reason!=='waiting-pdf')continue;
+        const attachments=await Zotero.Items.getAsync(raw.getAttachments());
+        if((attachments||[]).some(isFilePDF))continue;
+        if(t.mode==='automatic'&&(!engine.state.auto||autoExclusion(raw,raw.getTags().map(v=>v.tag))))continue;
+        parents.set(raw.id,raw);
+      }
+      const current=[...parents.values()].filter(raw=>engine.state.tasks.some(t=>ids.has(t.id)&&t.itemID===raw.id&&
+        t.scope===scope(raw.libraryID)&&t.parent===raw.key&&!t.archived&&t.status==='waiting'&&t.reason==='waiting-pdf'));
+      if(!current.length)throw new Error('没有可提交的文献。已有附件或全文记录的条目请在全文任务中心核对。');
+      const result=await acquisitionModule().submit(current);
+      const selectedParents=new Set(engine.state.tasks.filter(t=>ids.has(t.id)).map(t=>t.scope+'/'+t.parent));
+      return {...result,skipped:result.skipped+Math.max(0,selectedParents.size-current.length)};
+    },
     async fulltextNeeds(){
       return engine.state.tasks.filter(t=>t.status==='waiting'&&t.reason==='waiting-pdf')
         .map(t=>({scope:t.scope,parent:t.parent,stage:t.stage,taskID:t.id}));
@@ -597,7 +624,8 @@ var LiteratureFlow = (() => {
         const p=parents.get(t.itemID);
         tasks.push({...Object.fromEntries(['id','scope','parent','stage','status','reason','mode','revision','attempts','archived','calls','nextAt'].map(k=>[k,t[k]])),canRevalidate:(t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed')&&!!t.response,title:(typeof p?.getField==='function'&&p.getField('title'))||t.parent});
       }
-      return {role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,baselineCount:Object.keys(engine.state.baseline).length,lastAudit:engine.state.lastAudit,service:engine.state.service,connectionReady:!!config.baseURL.trim()&&!!config.model.trim(),contract:pack.id,reviveCancelledOnPDF:engine.state.reviveCancelledOnPDF!==false,tasks};
+      const fulltext=moduleLink?.module?.permitted()?moduleLink.module.status():{message:moduleLink?.message||'全文模块未启用'};
+      return {fulltext,role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,baselineCount:Object.keys(engine.state.baseline).length,lastAudit:engine.state.lastAudit,service:engine.state.service,connectionReady:!!config.baseURL.trim()&&!!config.model.trim(),contract:pack.id,reviveCancelledOnPDF:engine.state.reviveCancelledOnPDF!==false,tasks};
     },
     async consolidate(args,recursive,options={}){
       if(engine.state.role!=='executor')throw new Error('请在执行设备上整合笔记');
@@ -670,11 +698,11 @@ var LiteratureFlow = (() => {
       config.baseURL=values.baseURL.trim();config.model=values.model.trim();
       saveConfig();
       if(token)await setKey(token);
-      await engine.controls({role:values.role});
+      await engine.controls({role:values.role});await syncModule();
       if(values.role==='disabled' && observer){Zotero.Notifier.unregisterObserver(observer);observer=null;}else if(values.role!=='disabled')registerObserver();
     },
-    async resume(){automationEpoch++;if(engine.state.role!=='executor')throw new Error('只有 executor 可以执行');await engine.controls({paused:false});await reconcileRequests();await reconcileAuto(true);await reconcilePDFs();},
-    async pause(){automationEpoch++;await engine.controls({paused:true});for(const c of controllers)c.abort();},
+    async resume(){automationEpoch++;if(engine.state.role!=='executor')throw new Error('只有 executor 可以执行');await engine.controls({paused:false});await syncModule();await reconcileRequests();await reconcileAuto(true);await reconcilePDFs();},
+    async pause(){automationEpoch++;await engine.controls({paused:true});for(const c of controllers)c.abort();await syncModule();},
     async startAutomation({activateExecutor=false}={}){
       const epoch=++automationEpoch;
       if(!config.baseURL.trim()||!config.model.trim())throw new Error('请先填写并保存模型服务地址和模型名称');
@@ -690,7 +718,7 @@ var LiteratureFlow = (() => {
       }
       if(epoch!==automationEpoch)throw new Error('开启已中止：设置或暂停状态已改变');
       registerObserver();
-      await engine.controls({role:'executor',auto:true,paused:false});
+      await engine.controls({role:'executor',auto:true,paused:false});await syncModule();
       await reconcileRequests();
       await reconcileAuto(true);
       await reconcilePDFs();
@@ -773,8 +801,8 @@ var LiteratureFlow = (() => {
     },
     async probe(){const r=await http('/models',null,15000);return {models:(r.data||[]).map(m=>m.id),note:'仅检查模型列表，不代表已完成文本推理或视觉验证'};},
     async exportConfig(win){const path=await picker(win,true);if(path)await atomic(path,{schema:1,model:config.model,contract:pack.id});},
-    async importConfig(win){const path=await picker(win,false);if(!path)return;const v=await read(path);if(v?.schema!==1 || typeof v.model!=='string')throw new Error('配置格式无效');automationEpoch++;await engine.controls({role:'reader-standby',paused:true,auto:false});config.model=v.model;config.baseURL='';config.bindings={};config.allowedGroups=[];config.excludedTags=[];config.excludedCollectionKeys=[];await setKey('');saveConfig();},
+    async importConfig(win){const path=await picker(win,false);if(!path)return;const v=await read(path);if(v?.schema!==1 || typeof v.model!=='string')throw new Error('配置格式无效');automationEpoch++;await engine.controls({role:'reader-standby',paused:true,auto:false});await syncModule();config.model=v.model;config.baseURL='';config.bindings={};config.allowedGroups=[];config.excludedTags=[];config.excludedCollectionKeys=[];await setKey('');saveConfig();},
     async exportReport(win,args,recursive){const path=await picker(win,true);if(path){const r=await api.view(args,recursive);delete r.config;await atomic(path,r);}}
   };
-  return {startup,shutdown};
+  return {startup,shutdown,canAcquire};
 })();
