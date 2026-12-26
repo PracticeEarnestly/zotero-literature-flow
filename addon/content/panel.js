@@ -8,7 +8,13 @@ const make=tag=>document.createElementNS('http://www.w3.org/1999/xhtml',tag);
 const taskLabels={queued:'排队中',running:'正在处理',waiting:'等待中',ready_to_commit:'准备保存',completed:'已完成',failed:'失败',cancelled:'已取消'};
 const reasonLabels={'review-combined-note-format':'综合笔记结构已改变，请先核对','review-note-changed':'笔记同时被修改，已停止写入','review-conflicting-notes':'存在重复或冲突的笔记，请核对','review-prerequisite':'前一级结果需核对，已停止后续生成','output-tags-json':'标签格式无法解析；可先检查已存结果','output-tags-boundary':'标签区块缺失或边界异常；可先检查已存结果','output-missing-sections':'缺少必需章节；可先检查已存结果','checking-saved-response':'正在检查已存结果（不调用模型）','review-saved-response-missing':'已存结果缺失，需核对后重新请求','review-source-changed':'全文来源发生变化，核对后可重新请求','review-pdf-binding-missing':'绑定的主文 PDF 已不存在，请重新选择来源','pdf-added-recheck':'已添加 PDF，排队检查文件','waiting-pdf':'条目下缺少 PDF 附件','waiting-local-pdf':'PDF 尚未下载','waiting-fulltext-coverage':'全文索引不完整','waiting-fulltext-cache':'尚无全文缓存','waiting-stale-index':'全文索引需更新','waiting-main-pdf-selection':'需选择主文 PDF','waiting-prerequisite':'等待前一级结果','waiting-fulltext-too-long':'全文超出长度限制',paused:'队列已暂停',user:'已由你取消','rating-lowered':'评分降低','automation-disabled':'自动化已关闭','automation-excluded':'符合自动排除规则','explicit-retry':'等待重试'};
 reasonLabels['eligibility-lost']='条目失效或不再符合执行条件';
-const retryable=t=>t.status==='failed'||t.status==='waiting'&&t.reason==='review-source-changed';
+Object.assign(reasonLabels,{
+  'review-interrupted-request':'上次请求中断，未找到结果。请核对后再请求',
+  'network-request-failed':'网络连接失败','http-429':'模型服务限流','http-401':'请检查模型服务凭据',
+  'http-503':'模型服务暂不可用','waiting-stale-index':'全文索引需更新',
+  'initial':'首次请求','received':'已收到响应','request-error':'请求异常'
+});
+const retryable=t=>t.status==='failed'||t.status==='waiting'&&['review-source-changed','review-interrupted-request','review-saved-response-missing'].includes(t.reason);
 const labels={complete:'完成',missing:'缺失',review:'待核对',conflict:'冲突',deleted:'结果已删除'};
 const inputModes={PDF_TEXT:'Zotero PDF 全文',MINERU_TEXT:'MinerU 全文'};
 function inputLabel(input){
@@ -144,9 +150,9 @@ async function operateTasks(ids,action){
   if(action==='retry'&&!confirm(`重新请求 ${ids.length} 个任务？将使用当前来源调用模型，已有笔记保留。`))return;
   try{const count=await api.taskAction(ids,action);for(const id of ids)selectedTasks.delete(id);queueSignature='';message(`${action==='cancel'?'已取消':action==='refresh'?'已安排重新检查':action==='revalidate'?'已排队检查已存结果（不调用模型）':'已重新排队'} ${count} 个任务。已有笔记保留。`);await refreshQueue();}catch(e){message(e.message||String(e));}
 }
-function needsAttention(t){return t.status==='failed'||t.status==='waiting'&&(/^(review-|waiting-(pdf|local-pdf|fulltext|main-pdf))/.test(t.reason||''));}
+function needsAttention(t){return t.status==='failed'||t.status==='waiting'&&(/^(review-|waiting-(pdf|local-pdf|local-markdown|stale-index|fulltext|main-pdf))/.test(t.reason||''));}
 async function showProblem(t){
-  const box=$('problemDetails');box.hidden=false;box.textContent='正在检查已保存结果…';
+  const box=$('problemDetails');box.hidden=false;box.textContent='正在检查已保存结果…';box.scrollIntoView({block:'nearest'});
   try{const d=await api.diagnoseTask(t.id),lines=[t.title+' · '+t.stage,reasonLabels[t.reason]||t.reason||'需要处理'];
     if(!d.saved)lines.push('没有可用的已存模型结果。');
     else if(t.reason==='output-missing-sections')lines.push(d.missingSections.length?'缺失或没有正文的必需章节：\n'+d.missingSections.map(x=>'• '+x).join('\n'):'所需章节均可识别；可尝试检查已存结果。');
@@ -157,6 +163,7 @@ async function showProblem(t){
 function renderProblems(){
   const list=$('problemList'),problems=(queueState?.tasks||[]).filter(needsAttention);list.replaceChildren();$('problemSummary').textContent=problems.length?`${problems.length} 个任务需要关注。可先查看原因和已存结果。`:'目前没有需要处理的任务。';
   $('problemSection').hidden=!problems.length;
+  if(problems.length>5)$('problemSummary').textContent=problems.length+' 项需要关注，下方列出前 5 项。点击任务队列的“需处理”查看全部。';
   for(const t of problems.slice(0,5)){const row=make('div');row.className='problem-row';const info=make('div'),title=make('strong'),reason=make('div');title.textContent=t.title+' · '+t.stage;reason.className='hint';reason.textContent=reasonLabels[t.reason]||t.reason||'需要处理';info.append(title,reason);const actions=make('div');actions.className='buttons';
     const add=(label,fn,disabled=false)=>{const b=make('button');b.textContent=label;b.disabled=disabled;b.addEventListener('click',fn);actions.appendChild(b);};
     add('查看原因',()=>showProblem(t));const locked=queueState.paused||queueState.role!=='executor';
@@ -168,7 +175,11 @@ function renderProblems(){
 function renderQueue(){
   renderTaskFilters();selectionState();
   const body=$('tasks'),wrap=body.closest('.queuewrap'),top=wrap.scrollTop,left=wrap.scrollLeft;
-  const groups=new Map();
+  const groups=new Map(),context=new Map();
+  for(const t of queueState?.tasks||[]){
+    if(t.archived||!finished(t))continue;
+    context.set(paperKey(t)+'/'+t.stage,t);
+  }
   for(const t of visibleTasks()){
     const key=paperKey(t);
     if(!groups.has(key))groups.set(key,[]);
@@ -204,7 +215,14 @@ function renderQueue(){
     for(const stage of ['L1','L2','L3']){
       const cell=node(tr,'td'),entries=rows.filter(t=>t.stage===stage);
       const t=entries.find(t=>!finished(t))||entries.at(-1);
-      if(!t){cell.textContent='—';continue;}
+      if(!t){
+        const previous=taskFilter==='archived'?null:context.get(key+'/'+stage);
+        if(previous){
+          const badge=node(cell,'span',taskLabels[previous.status],'badge '+previous.status+' context-only');
+          badge.title='仅展示进度，未包含在当前筛选中';
+        }else cell.textContent='—';
+        continue;
+      }
       node(cell,'span',taskLabels[t.status]||t.status,'badge '+t.status);
       if(entries.length>1)node(cell,'span',entries.length+' 条记录','task-key');
     }
@@ -219,6 +237,11 @@ function renderQueue(){
       const info=node(line,'div');
       node(info,'strong',t.stage+' · '+taskLabels[t.status]+' · '+(t.mode==='automatic'?'自动':'手动')+' · 尝试 '+(t.attempts||0)+' 次');
       node(info,'div',reasonLabels[t.reason]||t.reason||'','hint');
+      if(t.status==='waiting'&&t.nextAt&&/^(network-|http-)/.test(t.reason))node(info,'div','下次尝试不早于 '+new Date(Math.max(t.nextAt,queueState.service?.until||0)).toLocaleString(),'hint');
+      for(const call of t.calls||[]){
+        const text=[new Date(call.at).toLocaleString(),reasonLabels[call.reason]||call.reason,reasonLabels[call.result]||call.result||'未结束',call.ms==null?'':(call.ms/1000).toFixed(1)+' 秒',call.tokens==null?'Token 未报告':call.tokens+' Token'];
+        node(info,'div',text.filter(Boolean).join(' · '),'hint');
+      }
       const actions=node(line,'div',undefined,'task-actions');
       if(needsAttention(t))buttonFor(actions,'查看原因',()=>showProblem(t));
       if(t.canRevalidate)buttonFor(actions,'检查结果',()=>operateTasks([t.id],'revalidate'),locked);
@@ -231,11 +254,15 @@ function renderQueue(){
 function renderAutomation(){
   const q=queueState,active=q.role==='executor'&&q.auto&&!q.paused;
   $('auditSection').hidden=q.role!=='executor';
+  if(!$('auditReport').hidden)$('fillGaps').disabled=!auditRows.length||!q.auto||q.paused||$('checkGaps').disabled;
   $('auditHint').textContent='检查近 30 天首次发现的文献，历史记录只核对。'+(q.lastAudit?' 上次自动检查 '+new Date(q.lastAudit.at).toLocaleString()+' · 可补齐 '+q.lastAudit.gaps+' 篇 · 需核对 '+q.lastAudit.review+' 篇':' 每日自动检查，不自动重跑。');
   $('automationStatus').textContent=active?'自动处理已开启':q.auto&&q.paused?'自动处理已暂停':q.role!=='executor'?'本机仅阅读，未开启自动处理':'自动处理未开启';
   $('automationHint').textContent=active?'Zotero 打开时运行。暂停会同时暂停手动任务。':q.auto&&q.paused?'点击继续即可恢复，原有任务与历史记录保留。':!q.connectionReady?'首次使用：展开高级设置，填写模型连接。':'点击开启，由本机负责后续文献处理。';
   $('automationToggle').textContent=active?'暂停自动处理':!q.connectionReady?'设置并开启':q.auto&&q.paused?'继续自动处理':'开启自动处理';
   $('automationToggle').disabled=automationBusy;
+  if(q.service?.until){
+    $('automationHint').textContent='连续 '+q.service.failures+' 次服务异常，新请求暂缓。恢复运行后，将在 '+new Date(q.service.until).toLocaleString()+' 起按需探测。已存结果可继续检查。';
+  }
   $('automationHistory').textContent=q.baseline?`历史保护已启用${Number.isInteger(q.baselineCount)?' · 已记录 '+q.baselineCount+' 篇文献':''}。继续运行不会重建历史记录，已有结果不会重复生成。`:'首次开启只记录当前文献，不批量处理历史文献。';
   $('reviveCancelledOnPDF').checked=q.reviveCancelledOnPDF!==false;$('reviveCancelledOnPDF').disabled=q.role!=='executor';
   const count=status=>q.tasks.filter(t=>status.includes(t.status)).length;
@@ -293,6 +320,7 @@ function preview(action){
     if(levels.includes('complete'))repair++;
     if(action==='regenerate' || levels.includes('missing')){if(typeof i.input==='string')waiting++;else planned++;}else skip++;
   }
+  if(action==='retry')return '重新请求所选文献中的失败任务将再次调用模型。建议先检查已存结果。确认重新请求？';
   if(action==='fill'&&latest.role==='reader-standby')return `提交给 P520\n范围：${latest.items.length} 篇，其中可写 ${eligible.length} 篇\n级别：${level?'补齐至 L'+level:'按当前评分'}\n请求会随 Zotero 数据同步到 P520，由 P520 统一运行。请确认本机与 P520 使用同一 Zotero 账号并已启用数据同步。\n`+eligible.map(i=>i.title).slice(0,20).join('\n')+'\n\n确认提交？';
   return `操作：${action}\n范围：${latest.items.length} 篇，其中可写 ${eligible.length} 篇\n级别：${level?'L'+level:'当前评分'}\n预计可推理 ${planned} 篇，等待输入 ${waiting} 篇，待核对 ${review} 篇，已有结果 ${skip} 篇；可核对完成标签 ${repair} 篇。\n修复标签与保护副本均不调用模型。最终执行前会再次核对。\n`+eligible.map(i=>i.title).slice(0,20).join('\n')+'\n\n确认执行？';
 }

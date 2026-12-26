@@ -289,7 +289,7 @@ test('MinerU import rejects wrong source, changed PDF and mismatched page count'
 });
 
 test('the PDF cancellation policy persists and cannot be changed by a standby device',async()=>{
- const r=runtime();await r.start();await assert.rejects(()=>r.args.api.setPDFCancelPolicy(false),/执行设备/);await r.configure();assert.equal((await r.args.api.queue()).reviveCancelledOnPDF,true);await r.args.api.setPDFCancelPolicy(false);assert.equal((await r.args.api.queue()).reviveCancelledOnPDF,false);const state=JSON.parse(r.files.get('/profile/literature-flow-v1/state.json'));assert.equal(state.reviveCancelledOnPDF,false);await r.args.api.setPDFCancelPolicy(true);assert.equal((await r.args.api.queue()).reviveCancelledOnPDF,true);
+ const r=runtime();await r.start();await assert.rejects(()=>r.args.api.setPDFCancelPolicy(false),/执行设备/);await r.configure();assert.equal((await r.args.api.queue()).reviveCancelledOnPDF,false);await r.args.api.setPDFCancelPolicy(false);assert.equal((await r.args.api.queue()).reviveCancelledOnPDF,false);const state=JSON.parse(r.files.get('/profile/literature-flow-v1/state.json'));assert.equal(state.reviveCancelledOnPDF,false);await r.args.api.setPDFCancelPolicy(true);assert.equal((await r.args.api.queue()).reviveCancelledOnPDF,true);
 });
 test('conflicting synced status tags are shown as syncing and preserve the request',async()=>{
  const r=runtime();await r.start();await r.args.api.action(r.args,false,'fill',1);const req=r.parent.tags.find(t=>t.startsWith('LF:Request:'));const match=/^LF:Request:L([123]):(.+)$/.exec(req);r.parent.tags.push(`LF:Remote:L${match[1]}:${match[2]}:running`,`LF:Remote:L${match[1]}:${match[2]}:failed`);
@@ -340,4 +340,18 @@ test('daily audit is local, skips untouched history and detects tag-only notes',
  r.parent.tags=['AI:L1'];const report=await r.args.api.auditRecent();
  assert.equal(report.rows[0].eligible,false);assert(report.rows[0].issues.includes('L1 review'));
  assert.equal(r.saves,0);assert.equal(r.requests,0);
+});
+test('full-text handoff exposes only genuinely missing PDF task identities',async()=>{
+ const r=runtime();await r.start();await r.configure();r.parent.getAttachments=()=>[];
+ await r.args.api.action(r.args,false,'fill',1);await r.tick();
+ const missing=await r.args.api.fulltextNeeds();assert.equal(missing.length,1);
+ assert.deepEqual(Object.keys(missing[0]).sort(),['parent','scope','stage','taskID']);
+ await r.args.api.taskAction([missing[0].taskID],'cancel');await r.args.api.disableAuto();
+ assert.equal((await r.args.api.fulltextNeeds()).length,0);assert.equal(r.requests,0);
+});
+test('automatic shutdown preserves manual cancellation across later changes',async()=>{
+ const r=runtime();await r.start();await r.configure();await r.args.api.startAutomation();
+ r.parent.getField=k=>k==='extra'?'rate: 5':'Test';await r.args.api.resume();
+ const tasks=(await r.args.api.queue()).tasks;await r.args.api.taskAction([tasks[0].id],'cancel');
+ await r.args.api.disableAuto();assert.equal((await r.args.api.queue()).tasks[0].reason,'user');
 });

@@ -228,10 +228,14 @@ var LFCore = (() => {
   function render(text, record, title) {
     return '<div><h3>[Literature Flow] '+record.stage+' · '+escape(title)+'</h3>'+renderBody(text,record)+recordHTML(record)+'</div>';
   }
+  const retryReview=t=>t.status==='waiting'&&['review-source-changed','review-interrupted-request','review-saved-response-missing'].includes(t.reason);
+  const transient=code=>/^(network-[a-z-]+|http-(408|429|5\d\d))$/.test(code);
   class Engine {
     constructor(port, pack, state) {
       this.p = port; this.pack = pack; this.state = state || {schema:1,role:'reader-standby',paused:true,auto:false,baseline:{},tasks:[],enabledAt:null};
       this.state.firstSeenAt ||= {};
+      this.state.reviveCancelledOnPDF ??= false;
+      this.state.service ||= {failures:0,until:0};
       this.busy = false; this.chain = Promise.resolve(); this.alive = true;
     }
     serial(fn) { const next = this.chain.then(fn); this.chain = next.catch(() => {}); return next; }
@@ -242,7 +246,13 @@ var LFCore = (() => {
         const wasRunnable=this.canRun();
         Object.assign(this.state,changes);
         if (!this.canRun()) {
-          for (const t of this.state.tasks) if (['queued','running','ready_to_commit'].includes(t.status)) { t.generation++; t.status='waiting'; t.reason='paused'; delete t.response; }
+          for (const t of this.state.tasks) if (['queued','running','ready_to_commit'].includes(t.status)) {
+            if(!t.cachedOnly&&!t.response){
+              if(t.status==='running'&&!this.alive){t.reason='review-interrupted-request';t.status='waiting';t.cachedOnly=true;continue;}
+              t.generation++;
+            }
+            t.status='waiting';t.reason='paused';
+          }
         } else if(!wasRunnable) {
           for(const t of this.state.tasks) if(t.status==='waiting' && t.reason==='paused') {t.status='queued';t.reason='';t.nextAt=0;}
         }
@@ -262,7 +272,7 @@ var LFCore = (() => {
         const identity=item.scope+'/'+item.key;
         if(!this.state.baseline[identity])this.state.firstSeenAt[identity]??=this.p.now();
         if(item.autoExcluded){
-          for(const t of this.state.tasks)if(t.parent===item.key&&t.scope===item.scope&&t.mode==='automatic'&&!['completed','cancelled'].includes(t.status)){t.generation++;t.status='cancelled';t.reason='automation-excluded';delete t.response;}
+          for(const t of this.state.tasks)if(t.parent===item.key&&t.scope===item.scope&&t.mode==='automatic'&&!['completed','cancelled','failed'].includes(t.status)){t.generation++;t.status='cancelled';t.reason='automation-excluded';delete t.response;}
           await this.save();return;
         }
         const k=item.scope+'/'+item.key, r=rating(item.extra,item.tags,this.state.tagAdapter), old=this.state.baseline[k];
@@ -274,7 +284,6 @@ var LFCore = (() => {
         // the source device.
         const newItem=!old,resumeExcluded=this.state.tasks.some(t=>t.parent===item.key&&t.scope===item.scope&&t.mode==='automatic'&&t.status==='cancelled'&&t.reason==='automation-excluded');
         if (changed || newItem || resumeExcluded) await this._plan(item,target(r),'automatic',false, true);
-        await this.save();
       });
     }
     audit(item) {
@@ -310,7 +319,7 @@ var LFCore = (() => {
           if(!current.eligible||current.key!==row.key||current.level!==row.level||
              current.missing.some(stage=>!row.missing.includes(stage)))continue;
           const before=this.state.tasks.length;
-          await this._plan(item,current.level,'automatic',false,false);
+          await this._plan(item,current.level,'automatic',false,false,true);
           count+=this.state.tasks.length-before;
         }
         return count;
@@ -336,11 +345,11 @@ var LFCore = (() => {
         await this.save();return true;
       });
     }
-    async _plan(item, level, mode, regenerate, revive) {
+    async _plan(item, level, mode, regenerate, revive, gapsOnly=false) {
       if (!this.canRun() || !item.writable || item.deleted) return;
       const found=inspect(item,this.pack,this.state.tasks);
-      if (mode === 'automatic') for (const t of this.state.tasks) {
-        if (t.parent===item.key && t.scope===item.scope && t.mode==='automatic' && stages.indexOf(t.stage)+1>level && !['completed','cancelled'].includes(t.status)) {t.generation++;t.status='cancelled';t.reason='rating-lowered';}
+      if (mode === 'automatic' && !gapsOnly) for (const t of this.state.tasks) {
+        if (t.parent===item.key && t.scope===item.scope && t.mode==='automatic' && stages.indexOf(t.stage)+1>level && !['completed','cancelled','failed'].includes(t.status)) {t.generation++;t.status='cancelled';t.reason='rating-lowered';}
       }
       for (let n=1;n<=level;n++) {
         const stage=stages[n-1], old=found[stage];
@@ -355,6 +364,7 @@ var LFCore = (() => {
         if (force) revision=1+Math.max(0,...same.map(t=>t.revision),old.note?.record?.revision||0);
         const logical=[item.scope,item.key,stage,revision].join('/');
         let t=this.state.tasks.find(t=>t.logical===logical);
+        if(gapsOnly&&same.length)continue;
         // When automatic restoration is disabled, an explicit cancellation
         // remains authoritative across rating/exclusion changes as well as
         // PDF events. Do not queue downstream stages behind that task.
@@ -362,8 +372,8 @@ var LFCore = (() => {
         if (!t) {
           t={id:this.p.uuid(),logical,scope:item.scope,parent:item.key,itemID:item.id,stage,revision,mode,previous:force && old.note ? [old.note.key] : [],status:'queued',generation:0,attempts:0,contract:this.pack.id};
           this.state.tasks.push(t);
-        } else if (mode==='automatic' && t.status==='failed') break;
-        else if (revive && ['failed','cancelled'].includes(t.status)) {t.archived=false;t.status='queued';t.reason='explicit-retry';t.generation++;t.attempts=0;t.mode=mode;delete t.response;delete t.cachedOnly;}
+        } else if (t.status==='failed' && (mode==='automatic'||t.response)) break;
+        else if (revive && ['failed','cancelled'].includes(t.status)) {t.archived=false;t.status='queued';t.reason='explicit-retry';t.generation++;t.attempts=0;t.nextAt=0;t.mode=mode;delete t.response;delete t.cachedOnly;}
         if (mode==='manual' && t.mode==='automatic' && !['completed','cancelled'].includes(t.status)) t.mode='manual';
       }
       await this.save();
@@ -400,7 +410,7 @@ var LFCore = (() => {
             t.nextAt=0;t.lastCheckedAt=0;count++;
           }else if(action==='revalidate' && (t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed') && t.response){
             t.status='queued';t.reason='checking-saved-response';t.cachedOnly=true;t.nextAt=0;count++;
-          }else if(action==='retry' && (t.status==='failed'||t.status==='waiting'&&t.reason==='review-source-changed')){
+          }else if(action==='retry' && (t.status==='failed'||retryReview(t))){
             t.status='queued';t.reason='explicit-retry';t.generation++;t.attempts=0;t.nextAt=0;delete t.response;delete t.cachedOnly;count++;
           }
         }
@@ -410,21 +420,37 @@ var LFCore = (() => {
     valid(t,item,generation) {
       return this.canRun() && t.generation===generation && !['cancelled','completed','failed'].includes(t.status) && item && !item.deleted && item.writable && item.key===t.parent && item.scope===t.scope && (t.mode==='manual' || !item.autoExcluded && target(rating(item.extra,item.tags,this.state.tagAdapter))>=stages.indexOf(t.stage)+1);
     }
+    async serviceReady() {
+      const gate=this.state.service;
+      if(!gate.until)return true;
+      if(this.p.now()<gate.until)return false;
+      // A single worker probes the model list once per cooldown. Endpoints
+      // without a listing API get one normal request as the half-open test.
+      try{
+        if(this.p.probe)await this.p.probe();
+      }catch(e){
+        if(!/^http-(404|405|501)$/.test(e.message)){
+          gate.until=this.p.now()+120000;await this.save();return false;
+        }
+      }
+      gate.until=0;await this.save();return this.canRun();
+    }
     async step() {
       if (this.busy || !this.canRun()) return false;
       this.busy=true;
       let t, generation;
       try {
-        const due=t=>['queued','running','waiting','ready_to_commit'].includes(t.status) && (!t.nextAt || t.nextAt<=this.p.now());
-        const candidates=this.state.tasks.filter(due);
+        const due=t=>!['review-interrupted-request','review-saved-response-missing'].includes(t.reason)&&['queued','running','waiting','ready_to_commit'].includes(t.status) && (!t.nextAt || t.nextAt<=this.p.now());
+        const candidates=this.state.tasks.filter(t=>due(t)&&(t.cachedOnly||t.response||!(this.state.service.until>this.p.now())));
         // Pick the least recently checked task so a short retry interval cannot
         // keep the head of a large waiting queue from ever reaching later work.
-        t=candidates.find(t=>t.cachedOnly) || candidates.reduce((old,current)=>!old || (current.lastCheckedAt||0)<(old.lastCheckedAt||0)?current:old,null);
+        t=candidates.find(t=>t.cachedOnly&&t.status==='queued') || candidates.reduce((old,current)=>!old || (current.lastCheckedAt||0)<(old.lastCheckedAt||0)?current:old,null);
         if(!t)return false;
         this.lastSteppedTask=t;
         t.lastCheckedAt=this.p.now();
         generation=t.generation;
         let item=await this.p.get(t.itemID);
+        if(t.generation!==generation||!this.canRun())return true;
         if(!this.valid(t,item,generation)) {t.status='cancelled';t.reason=t.mode==='automatic'&&item?.autoExcluded?'automation-excluded':'eligibility-lost';await this.save();return true;}
         let found=inspect(item,this.pack,this.state.tasks);
         const matches=(item.notes||[]).filter(n=>records(n).some(r=>r.task===t.id));
@@ -434,18 +460,41 @@ var LFCore = (() => {
         if(!['missing','complete'].includes(found[t.stage].state) && !(t.revision>0 && found[t.stage].state==='deleted')) throw new Error('review-'+found[t.stage].state);
         const dependencies=stages.slice(0,stages.indexOf(t.stage));
         const blocked=dependencies.find(s=>found[s].state!=='complete');
+        if(blocked&&this.state.tasks.some(other=>other.scope===t.scope&&other.parent===t.parent&&other.stage===blocked&&other.status==='cancelled'&&other.reason==='user')&&
+            !this.state.tasks.some(other=>other.scope===t.scope&&other.parent===t.parent&&other.stage===blocked&&!['completed','cancelled'].includes(other.status)))throw new Error('review-prerequisite');
         if(blocked)throw new Error(['review','conflict','deleted'].includes(found[blocked].state)?'review-prerequisite':'waiting-prerequisite');
         if(t.contract!==this.pack.id) throw new Error('review-contract-changed');
         let envelope=t.response ? await this.p.readResponse(t.response) : null;
         if(!envelope) {
-          if(t.cachedOnly)throw new Error('review-saved-response-missing');
+          if(t.cachedOnly||t.response)throw new Error('review-saved-response-missing');
+          if(!await this.serviceReady()||!this.valid(t,item,generation))return true;
           const input=await this.p.input(item,t.stage,this.pack,()=>this.valid(t,item,generation));
           if(!input.complete || !input.text) throw new Error('waiting-fulltext');
           if(input.text.length>this.pack.maxInputChars) throw new Error('waiting-fulltext-too-long');
           if(!this.valid(t,await this.p.get(t.itemID),generation)) return true;
+          const attempt={at:this.p.now(),reason:t.reason||'initial',generation,number:t.attempts+1};
+          t.calls ||= [];t.calls.push(attempt);
           t.status='running';t.attempts++;t.reason='';await this.save();
           if(this.p.onTaskChange)try{await this.p.onTaskChange(t);}catch{}
-          const response=await this.p.request(item,t.stage,input,this.pack);
+          if(!this.valid(t,item,generation))return true;
+          let response;
+          try{
+            response=await this.p.request(item,t.stage,input,this.pack);
+            const usage=response?.usage;
+            if(Number.isSafeInteger(usage?.total_tokens)&&usage.total_tokens>=0)attempt.tokens=usage.total_tokens;
+            else if([usage?.prompt_tokens,usage?.completion_tokens].every(n=>Number.isSafeInteger(n)&&n>=0))attempt.tokens=usage.prompt_tokens+usage.completion_tokens;
+            if(generation===t.generation)this.state.service={failures:0,until:0};
+            attempt.result='received';
+          }catch(error){
+            attempt.result=/^(network-[a-z-]+|http-\d{3}|output-invalid-json)$/.test(error.message)?error.message:'request-error';
+            if(generation===t.generation && this.canRun()){
+              if(transient(attempt.result)){
+                const gate=this.state.service;
+                if(++gate.failures>=3)gate.until=this.p.now()+120000;
+              }else this.state.service={failures:0,until:0};
+            }
+            throw error;
+          }finally{attempt.ms=Math.max(0,this.p.now()-attempt.at);}
           envelope={response,input,generation,contract:this.pack.id,dependencies:dependencies.map(s=>stageIdentity(found[s]))};
           // Persist before validation. A startup recovery also discovers this deterministic path.
           const path=await this.p.writeResponse(t.id,generation,envelope);
@@ -475,8 +524,13 @@ var LFCore = (() => {
         const reason=e.code || e.message || 'internal-error';
         // Only controlled reason codes are persisted; never server bodies or credentials.
         t.reason=/^(waiting|review|output|network|http)-[a-zA-Z0-9-]+/.exec(reason)?.[0] || 'internal-error';
-        const retry=/^(network-|http-(429|5\d\d))/.test(t.reason);
+        const retry=transient(t.reason);
         t.status=/^(waiting|review)-/.test(t.reason) || retry && t.attempts<3 ? 'waiting' : 'failed';
+        if(t.status==='failed'&&retry&&this.state.service.until&&this.p.probe){
+          // Preserve the triggering task for one recovery request, never
+          // reset its budget on an unsuccessful probe or an app restart.
+          if(t.attempts===3)t.status='waiting';
+        }
         t.nextAt=this.p.now()+(retry ? Math.min(300000,10000*2**t.attempts) : 30000);
         await this.save();return true;
       } finally {this.busy=false;}
@@ -490,7 +544,15 @@ var LFCore = (() => {
       for (const t of this.state.tasks) {
         if (['completed','cancelled','failed'].includes(t.status))continue;
         const path=await this.p.findResponse(t.id,t.generation);
-        if(path)t.response=path;
+        if(path){
+          t.response=path;
+          if(['review-interrupted-request','review-saved-response-missing'].includes(t.reason)){
+            t.status='queued';t.reason='checking-saved-response';t.cachedOnly=true;t.nextAt=0;
+          }
+        }
+        if(['running','ready_to_commit'].includes(t.status)&&!path&&!t.response){
+          t.status='waiting';t.reason='review-interrupted-request';t.cachedOnly=true;
+        }
         if(t.status==='running')t.status='queued';
         if(this.canRun() && t.status==='waiting' && t.reason==='paused'){t.status='queued';t.reason='';t.nextAt=0;}
       }

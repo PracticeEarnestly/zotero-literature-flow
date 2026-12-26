@@ -1,8 +1,8 @@
 # Literature Flow for Zotero
 
-独立的 L1–L3 文献工作流插件，辅助原版 AI Butler。当前交付 **0.8.1（Zotero 11 兼容候选版，尚待实机验收）**：P520 正式迁移的备份、历史审计和运行验证见 [正式迁移记录](docs/P520_PRODUCTION.md)。原版指作者发布的 AI Butler 5.1.0，插件包未经修改。
+独立的 L1–L3 文献工作流插件，辅助原版 AI Butler。当前交付 **0.9.2**，详见[防漏检查、任务分组与故障恢复](docs/WORKFLOW_092.md)：P520 正式迁移的备份、历史审计和运行验证见 [正式迁移记录](docs/P520_PRODUCTION.md)。原版指作者发布的 AI Butler 5.1.0，插件包未经修改。
 
-[0.8.0 附件触发与 OCR 安全](docs/ATTACHMENT_CANCEL_OCR_SAFETY.md) · [0.7.1 附件、远程状态和取消策略](docs/PDF_REMOTE_CANCEL_PLAN.md) · [0.6.2 异常处理与来源校验](docs/PROBLEM_RECOVERY.md) · [0.6.1 PDF 网页链接识别](docs/PDF_WEB_LINKS.md) · [0.6.0 PDF 状态与恢复](docs/PDF_STATUS_DIAGNOSIS.md) · [下载 XPI](dist/zotero-literature-flow-0.8.1.xpi) · [SHA-256](dist/zotero-literature-flow-0.8.1.xpi.sha256) · [0.5.6 右键阅读 L1](docs/READ_L1_CONTEXT.md) · [0.5.5 跨设备手动提交](docs/REMOTE_MANUAL_REQUESTS.md) · [0.5.4 自动排除与右键快捷入口](docs/EXCLUSIONS_AND_CONTEXT_ACTIONS.md) · [0.5.3 输出校验恢复](docs/OUTPUT_VALIDATION_RECOVERY.md) · [0.5.2 任务队列界面优化](docs/TASK_QUEUE_UI.md) · [0.5.1 前置级别识别修复](docs/APPENDED_LEVEL_RECOVERY.md) · [0.5.0 自动 L1 补漏](docs/AUTO_L1_RECONCILIATION.md) · [0.4.9 已保存失败响应恢复](docs/FAILED_RESPONSE_RECOVERY.md) · [0.4.8 自动 L1 队列恢复](docs/AUTO_L1_RECOVERY.md) · [设计与实现](docs/DESIGN.md) · [AI 笔记合并设计](docs/AI_NOTE_MERGE_DESIGN.md) · [0.4.7 分类任务与进度](docs/COLLECTION_TASKS_AND_PROGRESS.md) · [0.4.6 实机验收](docs/GENERATION_AWARE_MERGE.md) · [验收记录](docs/VALIDATION.md) · [迁移与回滚](docs/MIGRATION.md)
+[0.8.0 附件触发与 OCR 安全](docs/ATTACHMENT_CANCEL_OCR_SAFETY.md) · [0.7.1 附件、远程状态和取消策略](docs/PDF_REMOTE_CANCEL_PLAN.md) · [0.6.2 异常处理与来源校验](docs/PROBLEM_RECOVERY.md) · [0.6.1 PDF 网页链接识别](docs/PDF_WEB_LINKS.md) · [0.6.0 PDF 状态与恢复](docs/PDF_STATUS_DIAGNOSIS.md) · [下载 XPI](dist/zotero-literature-flow-0.9.2.xpi) · [SHA-256](dist/zotero-literature-flow-0.9.2.xpi.sha256) · [0.5.6 右键阅读 L1](docs/READ_L1_CONTEXT.md) · [0.5.5 跨设备手动提交](docs/REMOTE_MANUAL_REQUESTS.md) · [0.5.4 自动排除与右键快捷入口](docs/EXCLUSIONS_AND_CONTEXT_ACTIONS.md) · [0.5.3 输出校验恢复](docs/OUTPUT_VALIDATION_RECOVERY.md) · [0.5.2 任务队列界面优化](docs/TASK_QUEUE_UI.md) · [0.5.1 前置级别识别修复](docs/APPENDED_LEVEL_RECOVERY.md) · [0.5.0 自动 L1 补漏](docs/AUTO_L1_RECONCILIATION.md) · [0.4.9 已保存失败响应恢复](docs/FAILED_RESPONSE_RECOVERY.md) · [0.4.8 自动 L1 队列恢复](docs/AUTO_L1_RECOVERY.md) · [设计与实现](docs/DESIGN.md) · [AI 笔记合并设计](docs/AI_NOTE_MERGE_DESIGN.md) · [0.4.7 分类任务与进度](docs/COLLECTION_TASKS_AND_PROGRESS.md) · [0.4.6 实机验收](docs/GENERATION_AWARE_MERGE.md) · [验收记录](docs/VALIDATION.md) · [迁移与回滚](docs/MIGRATION.md)
 
 多 PDF 自动选择和安全清理规则见 [PDF 处理说明](docs/PDF_SELECTION_AND_DUPLICATES.md)。
 
@@ -10,7 +10,7 @@
 
 ## 日常操作
 
-任务表支持筛选后批量取消未完成任务，以及重新检查所选等待任务；详细说明见 [批量管理任务](docs/BATCH_TASK_ACTIONS.md)。
+任务表按论文分组。默认显示未结束任务，可展开单独勾选某一级，也可按筛选归档已结束任务。主动取消默认保持，明确启用自动恢复的设置继续生效。详细说明见 [批量管理任务](docs/BATCH_TASK_ACTIONS.md)。
 
 在条目或分类右键菜单打开 **Literature Flow · 工作流与队列**，先检查当前范围，再选择操作：
 
@@ -41,7 +41,7 @@
 
 ## 当前边界
 
-- 安装目标为 **Zotero 9–11**；0.8.1 针对 Zotero 11 的密码管理、多窗口上下文和脚本加载进行了适配及模拟测试，Zotero 11 实机验收尚未完成。具体已验收版本和范围见验收记录。
+- 安装目标为 **Zotero 9–11**；0.9.2 已在 macOS Zotero 10.0.11 与 11.0 的独立配置完成菜单、凭据、队列及归档实机验证。具体已验收版本和范围见验收记录。
 - 自动化默认关闭；只支持人为指定唯一执行端，没有跨设备选主。
 - UI 默认仅个人库；群组库、Zotero 10 多分类选择、保存后同步保真均未实机验收。
 - 现用提示词已冻结，已读取真实旧 Note 并修复多级合并笔记的识别；未知旧格式继续保守等待。

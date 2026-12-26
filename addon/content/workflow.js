@@ -80,7 +80,7 @@ var LiteratureFlow = (() => {
     for(const lib of libs)for(const item of await Zotero.Items.getAll(lib.libraryID,true,false)){
       if(!item?.isRegularItem?.() || item.deleted || !allowed(item))continue;
       const itemScope=scope(item.libraryID),tags=item.getTags().map(t=>t.tag),k=itemScope+'/'+item.key,r=C.rating(item.getField('extra'),tags,engine.state.tagAdapter),old=engine.state.baseline[k];
-      const exclusion=autoExclusion(item,tags),needsExclusionUpdate=exclusion ? engine.state.tasks.some(t=>t.parent===item.key&&t.scope===itemScope&&t.mode==='automatic'&&!['completed','cancelled'].includes(t.status)) : engine.state.tasks.some(t=>t.parent===item.key&&t.scope===itemScope&&t.mode==='automatic'&&t.status==='cancelled'&&t.reason==='automation-excluded');
+      const exclusion=autoExclusion(item,tags),needsExclusionUpdate=exclusion ? engine.state.tasks.some(t=>t.parent===item.key&&t.scope===itemScope&&t.mode==='automatic'&&!['completed','cancelled','failed'].includes(t.status)) : engine.state.tasks.some(t=>t.parent===item.key&&t.scope===itemScope&&t.mode==='automatic'&&t.status==='cancelled'&&t.reason==='automation-excluded');
       if(!force && !needsExclusionUpdate && old && old.value===r.value && old.status===r.status)continue;
       const snapshot=await get(item.id);if(snapshot){await engine.observe(snapshot);changed++;}
     }
@@ -101,13 +101,15 @@ var LiteratureFlow = (() => {
         const item=await get(raw.id);
         if(!item)continue;
         const row=engine.audit(item);checked++;
-        if(row.issues.length||row.missing.length)rows.push(row);
+        if(row.eligible||row.issues.length)rows.push(row);
       }
     }
     return {checked,protectedCount,rows,at:Date.now()};
   }
+  let retryAuditAt=0;
   async function dailyAudit(){
-    if(!engine.canRun()||!engine.state.auto||!engine.state.enabledAt||Date.now()-(engine.state.lastAudit?.at||0)<86400000)return;
+    if(!engine.canRun()||!engine.state.auto||!engine.state.enabledAt||Date.now()<retryAuditAt||Date.now()-(engine.state.lastAudit?.at||0)<86400000)return;
+    retryAuditAt=Date.now()+300000;
     const {checked,rows,at}=await auditRecent();
     if(!engine.canRun()||!engine.state.auto)return;
     engine.state.lastAudit={at,checked,gaps:rows.filter(r=>r.eligible).length,review:rows.filter(r=>r.issues.some(i=>/review|deleted|conflict|rating/.test(i))).length};
@@ -178,7 +180,7 @@ var LiteratureFlow = (() => {
     const items=await allItems();let cancelled=0;
     await engine.serial(async()=>{
       for(const item of items)if(item.autoExcluded)for(const task of engine.state.tasks){
-        if(task.parent===item.key&&task.scope===item.scope&&task.mode==='automatic'&&!['completed','cancelled'].includes(task.status)){task.generation++;task.status='cancelled';task.reason='automation-excluded';delete task.response;cancelled++;}
+        if(task.parent===item.key&&task.scope===item.scope&&task.mode==='automatic'&&!['completed','cancelled','failed'].includes(task.status)){task.generation++;task.status='cancelled';task.reason='automation-excluded';delete task.response;cancelled++;}
       }
       await engine.save();
     });
@@ -415,7 +417,7 @@ var LiteratureFlow = (() => {
     const contractText=typeof Zotero.File?.getResourceAsync==='function' ? await Zotero.File.getResourceAsync(contractURL) : (await Zotero.HTTP.request('GET',contractURL)).responseText;
     pack=JSON.parse(contractText);
     const state=await read(PathUtils.join(dir,'state.json'));
-    engine=new C.Engine({now:()=>Date.now(),uuid,get,input,request,commit,onTaskChange:async t=>{const item=await get(t.itemID);if(item?.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);},
+    engine=new C.Engine({now:()=>Date.now(),uuid,get,input,request,commit,probe:()=>http('/models',null,10000),onTaskChange:async t=>{const item=await get(t.itemID);if(item?.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);},
       save:s=>{const snapshot=JSON.parse(JSON.stringify(s));const p=writeChain.then(()=>atomic(PathUtils.join(dir,'state.json'),snapshot));writeChain=p.catch(()=>{});return p;},
       readResponse:read,writeResponse:async(id,g,value)=>{const p=responsePath(id,g);await atomic(p,value);return p;},
       findResponse:async(id,g)=>await IOUtils.exists(responsePath(id,g))?responsePath(id,g):null
@@ -437,7 +439,7 @@ var LiteratureFlow = (() => {
         try{
           const raw=await Zotero.Items.getAsync(id),items=await normalized(raw?[raw]:[]);
           for(const item of items){await acceptRequests(item);await engine.observe(item);if(raw?.parentItemID&&isFilePDF(raw))await engine.observePDF(item,raw.key);}
-          for(const t of engine.state.tasks)if(t.status==='waiting' && /^waiting-/.test(t.reason||''))t.nextAt=0;
+          for(const t of engine.state.tasks)if(t.status==='waiting' && /^waiting-/.test(t.reason||'') && items.some(i=>i.id===t.itemID&&i.scope===t.scope))t.nextAt=0;
         }catch{Zotero.debug('[Literature Flow] notifier reconciliation failed');}
       },config.debounceMs));}
     }},['item'],'literature-flow-v1');
@@ -551,6 +553,11 @@ var LiteratureFlow = (() => {
     },
     auditRecent,
     async fillAudit(rows){return engine.fillAudit(rows);},
+    // Local read-only handoff for a future integrated acquisition module.
+    async fulltextNeeds(){
+      return engine.state.tasks.filter(t=>t.status==='waiting'&&t.reason==='waiting-pdf')
+        .map(t=>({scope:t.scope,parent:t.parent,stage:t.stage,taskID:t.id}));
+    },
     async locate(id){
       const task=engine.state.tasks.find(t=>t.id===id);
       const item=task&&await get(task.itemID);
@@ -564,9 +571,9 @@ var LiteratureFlow = (() => {
       for(const t of engine.state.tasks){
         if(!parents.has(t.itemID))parents.set(t.itemID,await Zotero.Items.getAsync(t.itemID));
         const p=parents.get(t.itemID);
-        tasks.push({...Object.fromEntries(['id','scope','parent','stage','status','reason','mode','revision','attempts','archived'].map(k=>[k,t[k]])),canRevalidate:(t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed')&&!!t.response,title:(typeof p?.getField==='function'&&p.getField('title'))||t.parent});
+        tasks.push({...Object.fromEntries(['id','scope','parent','stage','status','reason','mode','revision','attempts','archived','calls','nextAt'].map(k=>[k,t[k]])),canRevalidate:(t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed')&&!!t.response,title:(typeof p?.getField==='function'&&p.getField('title'))||t.parent});
       }
-      return {role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,baselineCount:Object.keys(engine.state.baseline).length,lastAudit:engine.state.lastAudit,connectionReady:!!config.baseURL.trim()&&!!config.model.trim(),contract:pack.id,reviveCancelledOnPDF:engine.state.reviveCancelledOnPDF!==false,tasks};
+      return {role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,baselineCount:Object.keys(engine.state.baseline).length,lastAudit:engine.state.lastAudit,service:engine.state.service,connectionReady:!!config.baseURL.trim()&&!!config.model.trim(),contract:pack.id,reviveCancelledOnPDF:engine.state.reviveCancelledOnPDF!==false,tasks};
     },
     async consolidate(args,recursive,options={}){
       if(engine.state.role!=='executor')throw new Error('请在执行设备上整合笔记');
@@ -635,6 +642,7 @@ var LiteratureFlow = (() => {
       if(!['executor','reader-standby','disabled'].includes(values.role))throw new Error('无效角色');
       if(values.baseURL)endpoint(values.baseURL);
       await engine.controls({paused:true});for(const c of controllers)c.abort();
+      engine.state.service={failures:0,until:0};
       config.baseURL=values.baseURL.trim();config.model=values.model.trim();
       saveConfig();
       if(token)await setKey(token);
@@ -664,7 +672,7 @@ var LiteratureFlow = (() => {
       await reconcilePDFs();
     },
     async enableAuto(){return api.startAutomation();},
-    async disableAuto(){automationEpoch++;await engine.controls({auto:false});for(const t of engine.state.tasks)if(t.mode==='automatic' && t.status!=='completed'){t.status='cancelled';t.generation++;t.reason='automation-disabled';}await engine.save();},
+    async disableAuto(){automationEpoch++;await engine.controls({auto:false});for(const t of engine.state.tasks)if(t.mode==='automatic' && !['completed','cancelled','failed'].includes(t.status)){t.status='cancelled';t.generation++;t.reason='automation-disabled';}await engine.save();},
     async action(args,recursive,action,level){
       const items=await selected(args,recursive);
       if(engine.state.role==='reader-standby'&&action==='fill'){
@@ -697,7 +705,7 @@ var LiteratureFlow = (() => {
       for(const i of items){
         if(action==='retry'){
           const tasks=engine.state.tasks.filter(t=>t.itemID===i.id && t.status==='failed');
-          for(const t of tasks)await engine.serial(async()=>{t.status='queued';t.generation++;t.attempts=0;t.nextAt=0;delete t.response;delete t.cachedOnly;await engine.save();});
+          await engine.taskAction(tasks.map(t=>t.id),'retry');
         }else await engine.plan(i,level||C.target(C.rating(i.extra,i.tags,engine.state.tagAdapter)),'manual',action==='regenerate');
       }
     },

@@ -26,7 +26,7 @@ test('adding a new PDF to a historical item queues L1 once and preserves complet
  await f.e.observePDF(f.item,'NEWPDF02');assert.equal(f.e.state.tasks.length,1);assert.equal(f.calls,1);
 });
 test('a newly attached PDF revives a user-cancelled L1 once without reviving failed tasks',async()=>{
- const f=fixture(paper({extra:''}));await f.e.baseline([f.item]);f.e.state.auto=true;f.e.state.pdfSeen={};await f.e.plan(f.item,1,'automatic');const t=f.e.state.tasks[0];await f.e.taskAction([t.id],'cancel');await f.e.observePDF(f.item,'NEWPDF01');assert.equal(t.status,'queued');assert.equal(t.reason,'pdf-added');await f.e.taskAction([t.id],'cancel');await f.e.observePDF(f.item,'NEWPDF01');assert.equal(t.status,'cancelled');
+ const f=fixture(paper({extra:''}));await f.e.baseline([f.item]);f.e.state.auto=true;f.e.state.pdfSeen={};f.e.state.reviveCancelledOnPDF=true;await f.e.plan(f.item,1,'automatic');const t=f.e.state.tasks[0];await f.e.taskAction([t.id],'cancel');await f.e.observePDF(f.item,'NEWPDF01');assert.equal(t.status,'queued');assert.equal(t.reason,'pdf-added');await f.e.taskAction([t.id],'cancel');await f.e.observePDF(f.item,'NEWPDF01');assert.equal(t.status,'cancelled');
  t.status='failed';t.reason='output-tags-json';await f.e.observePDF(f.item,'NEWPDF02');assert.equal(t.status,'failed');assert.equal(t.reason,'output-tags-json');
 });
 test('PDF events respect automatic exclusions, conflicts, paused state and supplemental filenames',async()=>{
@@ -97,7 +97,11 @@ test('source replacement before commit is held for review',async()=>{const f=fix
 test('only program-controlled level and allowlisted evidence/data tags are emitted',()=>{const result=C.validate(output('L1'),'L1',pack);assert.deepEqual(result.tags,['Evidence:E2','Data:NotReported']);});
 test('HTTP 401 fails once; HTTP 503 retries with a bounded budget',async()=>{for(const status of [401,503]){const f=fixture();await f.e.plan(f.item,1);f.p.request=async()=>{throw new Error('http-'+status);};await drain(f,10);assert.equal(f.e.state.tasks[0].status,'failed');assert.equal(f.e.state.tasks[0].attempts,status===401?1:3);}});
 test('single worker prevents concurrent inference',async()=>{const f=fixture();await f.e.plan(f.item,2);await Promise.all([f.e.step(),f.e.step(),f.e.step()]);assert.equal(f.calls,1);});
-test('pause clears old response pointer so resumed generation is not trapped in review',async()=>{const f=fixture();await f.e.plan(f.item,1);const t=f.e.state.tasks[0];t.status='ready_to_commit';t.response='old';await f.e.controls({paused:true});assert.equal(t.response,undefined);await f.e.controls({paused:false});await f.e.step();assert.equal(f.commits,1);});
+test('pause preserves saved responses and never silently resends missing files',async()=>{
+ const f=fixture();await f.e.plan(f.item,1);const t=f.e.state.tasks[0];t.status='ready_to_commit';t.response='old';
+ await f.e.controls({paused:true});assert.equal(t.response,'old');await f.e.controls({paused:false});await f.e.step();
+ assert.equal(f.calls,0);assert.equal(t.reason,'review-saved-response-missing');
+});
 test('resume makes paused work visibly queued again',async()=>{
  const f=fixture();await f.e.plan(f.item,1);await f.e.controls({paused:true});const t=f.e.state.tasks[0];assert.equal(t.reason,'paused');
  await f.e.controls({paused:false});assert.equal(t.status,'queued');assert.equal(t.reason,'');assert.equal(t.nextAt,0);
@@ -297,8 +301,8 @@ test('MinerU cache must match paper and PDF keys and report valid page coverage'
 test('disabled automatic restoration keeps cancellation on rating change and permits manual restart',async()=>{
  const f=fixture(paper({extra:''}));await f.e.baseline([f.item]);f.e.state.auto=true;f.e.state.pdfSeen={};f.e.state.reviveCancelledOnPDF=false;await f.e.plan(f.item,1,'automatic');const t=f.e.state.tasks[0];await f.e.taskAction([t.id],'cancel');f.item.extra='rate: 2';await f.e.observe(f.item);assert.equal(t.status,'cancelled');assert.equal(f.e.state.tasks.length,1);await f.e.plan(f.item,2,'manual');assert.equal(t.status,'queued');assert.equal(t.mode,'manual');assert.equal(f.e.state.tasks.length,2);
 });
-test('default policy retains automatic restoration on rating change',async()=>{
- const f=fixture(paper({extra:''}));await f.e.baseline([f.item]);f.e.state.auto=true;await f.e.plan(f.item,1,'automatic');const t=f.e.state.tasks[0];await f.e.taskAction([t.id],'cancel');f.item.extra='rate: 2';await f.e.observe(f.item);assert.equal(t.status,'queued');assert.equal(f.e.state.tasks.length,2);
+test('default policy protects user cancellation on rating change',async()=>{
+ const f=fixture(paper({extra:''}));await f.e.baseline([f.item]);f.e.state.auto=true;await f.e.plan(f.item,1,'automatic');const t=f.e.state.tasks[0];await f.e.taskAction([t.id],'cancel');f.item.extra='rate: 2';await f.e.observe(f.item);assert.equal(t.status,'cancelled');assert.equal(f.e.state.tasks.length,1);
 });
 
 test('disabled automatic restoration does not enqueue L3 behind a cancelled L2',async()=>{
@@ -331,4 +335,43 @@ test('archiving is reversible and never drops completed evidence or active tasks
  assert.equal(await f.e.archive([done.id],false),1);
  await f.e.plan(f.item,3);assert.equal(cancelled.archived,false);assert.equal(f.calls,1);
  assert.equal(f.e.state.tasks.length,3);
+});
+test('cooldown survives restart and offline probes, resumes once and tracks usage',async()=>{
+ const f=fixture();await f.e.plan(f.item,1);let requests=0,probes=0;
+ f.p.request=async()=>{requests++;if(requests<=3)throw Error('http-503');f.advance();return {...output('L1'),usage:{prompt_tokens:125,completion_tokens:75}};};
+ f.p.probe=async()=>{if(++probes===1)throw Error('network-request-failed');};
+ await drain(f,3);assert.equal(requests,3);assert(f.saved.service.until>f.p.now());
+ const e=new C.Engine(f.p,pack,f.saved);await e.recover();await e.step();assert.equal(probes,0);
+ f.advance();await e.step();assert.equal(probes,1);assert.equal(requests,3);
+ f.advance();await e.step();assert.equal(requests,3);f.advance();await e.step();
+ const t=e.state.tasks[0];assert.equal(t.status,'completed');assert.equal(requests,4);assert.equal(e.state.service.until,0);
+ assert.equal(t.calls[3].tokens,200);assert.equal(t.calls[3].ms,60000);assert.equal(t.calls[3].reason,'http-503');
+});
+test('cached recovery survives pause and bypasses model cooldown without probing',async()=>{
+ const f=fixture(),t=await cachedFailure(f);await f.e.taskAction([t.id],'revalidate');
+ await f.e.controls({paused:true});await f.e.controls({paused:false});
+ f.e.state.service={failures:3,until:f.p.now()+120000};await f.e.step();
+ assert.equal(t.status,'completed');assert.equal(f.calls,0);assert.equal(f.e.state.service.failures,3);
+});
+test('interrupted requests require explicit consent to resend after restart',async()=>{
+ const f=fixture();await f.e.plan(f.item,1);const t=f.e.state.tasks[0];t.status='running';t.attempts=1;
+ await f.e.recover();await drain(f);assert.equal(f.calls,0);assert.equal(t.reason,'review-interrupted-request');
+ await f.e.taskAction([t.id],'retry');await f.e.step();assert.equal(f.calls,1);assert.equal(t.status,'completed');
+});
+test('cooldown applies across papers, even when queued together',async()=>{
+ const f=fixture();let attempts=0;f.p.request=async()=>{attempts++;throw Error('http-429');};f.p.get=async id=>paper({id,key:'P'+id});
+ for(let id=1;id<=5;id++)await f.e.plan(await f.p.get(id),1);
+ for(let n=0;n<10;n++)await f.e.step();assert.equal(attempts,3);assert.equal(f.e.state.tasks[3].attempts,0);
+});
+test('late response found at startup is recovered before any new inference',async()=>{
+ const f=fixture();await f.e.plan(f.item,1);const t=f.e.state.tasks[0];
+ t.status='running';t.attempts=1;f.e.alive=false;await f.e.controls({});
+ await f.p.writeResponse(t.id,t.generation,{response:output('L1'),input:await f.p.input(),generation:t.generation,contract:pack.id,dependencies:[]});
+ const e=new C.Engine(f.p,pack,f.saved);await e.recover();await e.step();
+ assert.equal(f.calls,0);assert.equal(f.commits,1);
+});
+test('manual fill, lower ratings and exclusions cannot discard a failed response',async()=>{
+ const f=fixture();await f.e.baseline([f.item]);f.e.state.auto=true;const t=await cachedFailure(f);t.mode='automatic';
+ await f.e.plan(f.item,1);f.item.extra='rate: 8';await f.e.observe(f.item);f.item.autoExcluded={};await f.e.observe(f.item);
+ assert(t.response);assert.equal(t.status,'failed');assert.equal(f.calls,0);
 });
