@@ -12,22 +12,24 @@ export type JLSSRecord = {
 };
 
 export class JLSSAuthRequiredError extends Error {
-  constructor(message = "需要登录聚联。") {
+  constructor(message = "需要登录聚联。", public readonly transient = false) {
     super(message);
     this.name = "JLSSAuthRequiredError";
   }
 }
 
 export class JLSSClient {
-  private static async post(path: string, body: unknown, allowRecovery = true): Promise<any> {
-    let token = await AuthManager.token();
-    if (!token && allowRecovery) {
-      token = await AuthManager.recoverTokenFromWebStorage();
-    }
-    if (!token) {
-      throw new JLSSAuthRequiredError("尚未捕获聚联 token。请在 FullTextFlow 聚联登录窗口完成登录，然后点击“检测登录状态”。");
-    }
+  private static restoring: Promise<string> | null = null;
+  private static rejected = new Map<string,number>();
+  private static blocked(token: string) {
+    return (this.rejected.get(token) || 0) > Date.now();
+  }
+  private static lastOK = 0;
+  private static readonly expired = "聚联登录已失效。任务已保留，验证登录后继续。";
 
+  static lastVerified() { return this.lastOK; }
+
+  private static async request(path: string, body: unknown, token: string): Promise<any> {
     const response = await Zotero.HTTP.request("POST", `${JLSS_BASE_URL}${path}`, {
       body: JSON.stringify(body),
       headers: {
@@ -40,39 +42,92 @@ export class JLSSClient {
       timeout: 60000
     });
 
-    let authFailure = response.status === 401 || response.status === 403;
-    let data: any = null;
-    if (!authFailure) {
-      try { data = JSON.parse(response.responseText || "{}"); }
-      catch (_) {
-        if (/^\s*</.test(response.responseText || "")) authFailure = true;
-        else throw new Error("聚联返回了非 JSON 数据，接口可能已变化。");
-      }
-      if (data?.code === 501) authFailure = true;
+    if (response.status === 401 || response.status === 403) throw new JLSSAuthRequiredError(this.expired);
+    if (response.status < 200 || response.status >= 300) throw new Error("聚联暂时不可用 HTTP " + response.status);
+    let data: any;
+    try { data = JSON.parse(response.responseText); }
+    catch (_) { throw new Error("聚联未返回有效数据，请稍后重试。"); }
+    if ([401,403,501].includes(Number(data?.code))) throw new JLSSAuthRequiredError(this.expired);
+    if (Number(data?.code) !== 200) {
+      throw new Error(data?.msg || data?.mess || data?.message || "聚联请求未完成");
     }
-
-    if (authFailure) {
-      await AuthManager.clearToken();
-      if (allowRecovery) {
-        const recovered = await AuthManager.recoverTokenFromWebStorage();
-        // If the web page has a newer token than the secure-store copy, retry
-        // once transparently. This is the key fix for 0.2.1's
-        // "web page logged in but API still says login required" failure.
-        if (recovered && recovered !== token) {
-          return this.post(path, body, false);
-        }
-      }
-      throw new JLSSAuthRequiredError("聚联网页登录状态存在，但 API token 未能同步或已失效。请重新打开“FullTextFlow 聚联登录”并点击“检测登录状态”。");
+    if (path === "/task/myHelpList" && !Array.isArray(data?.data?.dataList ?? data?.data?.list ?? data?.data?.records)) {
+      throw new Error("聚联任务列表格式异常。");
     }
-
-    if (response.status < 200 || response.status >= 300 || data?.code !== 200) {
-      throw new Error(data?.msg || data?.mess || data?.message || `聚联请求失败 HTTP ${response.status}`);
-    }
+    this.lastOK = Date.now();
     return data;
   }
 
+  // Verify a candidate with a read-only request, never by submitting a paper.
+  static async verifyToken(value: string, save = false): Promise<boolean> {
+    const token = AuthManager.normalizeToken(value);
+    if (!token) throw new JLSSAuthRequiredError(this.expired);
+    const previous = await AuthManager.token();
+    await this.request("/task/myHelpList", {
+      currentPage: 1, pageSize: 1, data: { taskStatus: "", startTime: "", endTime: "" }
+    }, token);
+    if (save && previous !== token) {
+      if (await AuthManager.token() !== previous) throw new Error("登录状态已变化，请重新检测。");
+      await AuthManager.setToken(token);
+    }
+    this.rejected.delete(token);
+    return true;
+  }
+
+  private static async restore(invalid: string): Promise<string> {
+    if (this.restoring) return this.restoring;
+    this.restoring = (async()=>{
+      const saved = await AuthManager.token();
+      if (saved && saved !== invalid && !this.blocked(saved)) return saved;
+      const candidate = await AuthManager.recoverTokenFromWebStorage();
+      if (!candidate || candidate === invalid || this.blocked(candidate)) {
+        throw new JLSSAuthRequiredError(this.expired);
+      }
+      try {
+        await this.verifyToken(candidate, true);
+        return candidate;
+      } catch (e) {
+        if (e instanceof JLSSAuthRequiredError) this.markRejected(candidate);
+        // A web candidate was never used for a write. Retain the pending
+        // submission even when the verification request itself timed out.
+        if (e instanceof JLSSAuthRequiredError) throw e;
+        throw new JLSSAuthRequiredError("聚联会话尚未验证，任务已保留，将自动复查。", true);
+      }
+    })();
+    try { return await this.restoring; }
+    finally { this.restoring = null; }
+  }
+
+  private static markRejected(token: string) {
+    for (const [key,until] of this.rejected) if (until <= Date.now()) this.rejected.delete(key);
+    this.rejected.set(token, Date.now() + 30 * 60_000);
+    this.lastOK = 0;
+  }
+
+  private static async post(path: string, body: unknown): Promise<any> {
+    const saved = await AuthManager.token();
+    let token = saved;
+    if (!saved || this.blocked(saved)) {
+      token = await this.restore(saved);
+    }
+    try { return await this.request(path, body, token); }
+    catch (e) {
+      if (!(e instanceof JLSSAuthRequiredError)) throw e;
+      this.markRejected(token);
+      if (token !== saved) throw e;
+      const replacement = await this.restore(token);
+      try { return await this.request(path, body, replacement); }
+      catch (retryError) {
+        if (retryError instanceof JLSSAuthRequiredError) this.markRejected(replacement);
+        throw retryError;
+      }
+    }
+  }
+
   static async testConnection(): Promise<boolean> {
-    await this.listAllTasks(1);
+    await this.post("/task/myHelpList", {
+      currentPage: 1, pageSize: 1, data: { taskStatus: "", startTime: "", endTime: "" }
+    });
     return true;
   }
 

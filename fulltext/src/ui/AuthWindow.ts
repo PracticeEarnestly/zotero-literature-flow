@@ -11,10 +11,9 @@ export class AuthWindow {
     const bridge = {
       pluginName: PLUGIN_NAME,
       credentials,
-      saveToken: async (token: string) => AuthManager.setToken(token),
+      verifyToken: async (token: string, save: boolean) => JLSSClient.verifyToken(token,save),
       recoverToken: async () => AuthManager.recoverTokenFromWebStorage(),
       currentToken: async () => AuthManager.token(),
-      testConnection: async () => JLSSClient.testConnection(),
       resume: async () => engine.resumeAuthWaiting(),
       openExternal: () => Zotero.launchURL("https://jlyl.jlss.vip/jss/")
     };

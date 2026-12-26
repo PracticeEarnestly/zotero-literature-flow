@@ -14,6 +14,8 @@ export class FullTextFlowAddon {
   status() {
     const entries = QueueStore.load();
     return { strategy: retrievalStrategyLabel(), active: QueueStore.active().length,
+      auth: entries.filter(e=>e.state==="waiting_auth").length,
+      verifiedAt: JLSSClient.lastVerified(),
       quota: entries.filter(e=>e.state==="waiting_quota").length,
       failed: entries.filter(e=>e.state==="failed").length };
   }
@@ -39,6 +41,12 @@ export class FullTextFlowAddon {
       await AuthManager.initialize();
       if (!this.permitted()) return;
       this.engine.enabled = this.permitted;
+      this.engine.requestLogin = async () => {
+        if (this.permitted() && await AuthManager.hasCredentials() && this.permitted()
+            && !Services.wm.getMostRecentWindow("fulltextflow:auth")) {
+          await AuthWindow.open(Zotero.getMainWindow(),this.engine);
+        }
+      };
       for (const win of Zotero.getMainWindows()) this.menus.register(win);
       this.engine.start();
       this.watcher.start();

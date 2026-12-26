@@ -116,7 +116,14 @@ export class Menus {
     root.id = "fulltextflow-tools-root";
     root.setAttribute("label", "Literature Flow · 全文与 PDF");
     const children = win.document.createXULElement("menupopup");
-    children.append(tasks, duplicates, strategy, login, settings, token);
+    const assist = win.document.createXULElement("menuitem");
+    assist.setAttribute("type","checkbox");
+    assist.setAttribute("label","登录失效时打开聚联并尝试登录一次（需已保存账号）");
+    const key = `${PREF_PREFIX}.assistLogin`;
+    const refresh = () => assist.setAttribute("checked", String(Zotero.Prefs.get(key) === true));
+    children.addEventListener("popupshowing",refresh);
+    assist.addEventListener("command",()=>{ Zotero.Prefs.set(key,Zotero.Prefs.get(key)!==true);refresh(); });
+    children.append(tasks, duplicates, strategy, login, settings, assist, token);
     root.append(children);
     popup.append(root);
   }
@@ -257,18 +264,16 @@ ${option.description}`);
   }
 
   private async manualToken(win: any) {
-    const currentToken = await AuthManager.token();
-    const value = { value: currentToken };
+    const value = { value: "" };
     const ok = Services.prompt.prompt(win, PLUGIN_NAME, "聚联 token（备用方式；将安全保存到 Login Manager）：", value, "", { value: false });
     if (!ok) return;
-    await AuthManager.setToken(String(value.value || "").trim());
     try {
-      await JLSSClient.testConnection();
+      await JLSSClient.verifyToken(String(value.value || "").trim(),true);
       Services.prompt.alert(win, PLUGIN_NAME, "Token 已安全保存，聚联连接测试成功。正在恢复等待登录的任务。");
       await this.engine.resumeAuthWaiting();
     }
     catch (e) {
-      Services.prompt.alert(win, PLUGIN_NAME, `Token 已保存，但连接测试失败：\n${e instanceof Error ? e.message : String(e)}`);
+      Services.prompt.alert(win, PLUGIN_NAME, `未能完成验证或恢复，请检查登录状态。\n${e instanceof Error ? e.message : String(e)}`);
     }
   }
 

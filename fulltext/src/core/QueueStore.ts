@@ -23,6 +23,7 @@ export type QueueEntry = {
   retrievalStrategy?: RetrievalStrategy;
   createdAt: string;
   submittedAt?: string;
+  resumePoll?: boolean;
   updatedAt: string;
   lastCheckedAt?: string;
   nextCheckAt?: string;
@@ -151,6 +152,7 @@ export class QueueStore {
       diagnosticLevel: null,
       diagnosticMessage: undefined,
       submittedAt: undefined,
+      resumePoll: undefined,
       lastCheckedAt: undefined,
       nextCheckAt: undefined,
       retryAfter: undefined,

@@ -27,11 +27,17 @@ export class FlowEngine {
   private cancelGeneration = 0;
   private submissionTail: Promise<unknown> = Promise.resolve();
   private resumingQuota = false;
+  private authResume: Promise<EnqueueResult> | null = null;
+  private checkingSession = false;
+  private checkAfter = 0;
+  private authFailures = 0;
+  requestLogin: (() => Promise<void>) | null = null;
+  private askedForLogin = false;
 
   start() {
     this.stop();
     const minutes = Math.max(1, Number(Zotero.Prefs.get(`${PREF_PREFIX}.pollMinutes`) || 5));
-    this.timer = setInterval(() => this.tick().catch(e => Zotero.debug(`FullTextFlow background error: ${e}`)), minutes * 60_000);
+    this.timer = setInterval(() => this.tick().catch(() => Zotero.debug("FullTextFlow background check deferred")), minutes * 60_000);
     this.initial = setTimeout(() => this.tick().catch(() => {}), 15_000);
   }
 
@@ -44,8 +50,36 @@ export class FlowEngine {
   }
 
   async tick() {
-    // Keep download/status polling independent of potentially slow submissions.
-    await Promise.all([this.resumeQuotaWaiting(), this.poll()]);
+    if (!this.enabled()) return;
+    await Promise.all([this.resumeQuotaWaiting(), this.poll(), this.maintainSession()]);
+  }
+
+  private async maintainSession() {
+    if (this.checkingSession || this.authResume || Date.now() < this.checkAfter) return;
+    const entries = QueueStore.active();
+    const waiting = entries.some(e => e.state === "waiting_auth");
+    // Normal polling already exercises the API. Only probe an otherwise idle
+    // session while waiting for the next quota window.
+    const deferred = entries.some(e => e.state === "waiting_quota" && Date.parse(e.retryAfter || "") > Date.now());
+    if (!waiting && (!deferred || entries.some(e=>["submitted","pending","downloading"].includes(e.state))
+        || Date.now() - JLSSClient.lastVerified() < 30 * 60_000)) return;
+    this.checkingSession = true;
+    try {
+      await JLSSClient.testConnection();
+      this.authFailures = 0;
+      this.askedForLogin = false;
+      this.checkAfter = 0;
+      if (waiting && this.enabled()) await this.resumeAuthWaiting();
+    } catch (e) {
+      // Neither provider outages nor expired sessions should lose queue rows.
+      this.checkAfter = Date.now() + Math.min(30, 5 * 2 ** Math.min(this.authFailures++,3)) * 60_000;
+      if (e instanceof JLSSAuthRequiredError && this.enabled() && !this.askedForLogin && this.requestLogin
+          && QueueStore.active().some(row=>row.state==="waiting_auth"||row.state==="waiting_quota")
+          && !e.transient && Zotero.Prefs.get(`${PREF_PREFIX}.assistLogin`) === true) {
+        this.askedForLogin = true;
+        await this.requestLogin();
+      }
+    } finally { this.checkingSession = false; }
   }
 
   enqueueMetadata(list: ItemMetadata[], resumeWaitingAuth = false, resumeQuota = false, freshOnly = false): Promise<EnqueueResult> {
@@ -70,11 +104,12 @@ export class FlowEngine {
       const existing = QueueStore.load().find(e => e.libraryID === metadata.libraryID && e.itemKey === metadata.itemKey);
       if (!this.enabled() || (freshOnly && existing)) { skipped++; continue; }
       // A scheduled task may have been stopped while awaiting the submission lock.
+      if (resumeWaitingAuth && (existing?.state !== "waiting_auth" || existing.submittedAt || existing.taskCode || existing.taskUUID || existing.resumePoll)) { skipped++; continue; }
       if (resumeQuota && existing?.state !== "waiting_quota") { skipped++; continue; }
       if (existing && !["failed", "review", "done", "cancelled"].includes(existing.state)
         && !(resumeWaitingAuth && existing.state === "waiting_auth")
         && !(resumeQuota && existing.state === "waiting_quota")) { skipped++; continue; }
-      const strategy = resumeQuota ? existing.retrievalStrategy || getRetrievalStrategy() : getRetrievalStrategy();
+      const strategy = resumeQuota || resumeWaitingAuth ? existing.retrievalStrategy || getRetrievalStrategy() : getRetrievalStrategy();
       const nativeFirst = strategy === "zotero_then_jlss" || strategy === "zotero_only";
       if (existing) {
         QueueStore.resetForRetry(metadata.itemKey, metadata.libraryID);
@@ -161,6 +196,7 @@ export class FlowEngine {
           diagnosticLevel: null,
           diagnosticMessage: undefined
         });
+        if (!this.enabled() || QueueStore.isCancelled(metadata.itemKey, metadata.libraryID)) break;
         await JLSSClient.submit(metadata);
         if (QueueStore.isCancelled(metadata.itemKey, metadata.libraryID)) {
           QueueStore.patch(metadata.itemKey, metadata.libraryID, {
@@ -353,17 +389,38 @@ export class FlowEngine {
   }
 
   async resumeAuthWaiting(): Promise<EnqueueResult> {
+    if (this.authResume) return this.authResume;
+    this.authResume = this.resumeVerified();
+    try { return await this.authResume; }
+    finally { this.authResume = null; }
+  }
+
+  private async resumeVerified(): Promise<EnqueueResult> {
+    this.authFailures = 0;
+    this.askedForLogin = false;
+    this.checkAfter = 0;
     const waiting = QueueStore.load().filter(e => e.state === "waiting_auth");
     const list: ItemMetadata[] = [];
     for (const entry of waiting) {
-      if (entry.submittedAt || entry.taskUUID || entry.taskCode) {
+      if (!this.enabled()) break;
+      const item: any = Zotero.Items.get(entry.itemID);
+      if (!item?.isRegularItem?.() || item.deleted || (item.key && item.key !== entry.itemKey) || item.libraryID !== entry.libraryID) {
+        QueueStore.patch(entry.itemKey,entry.libraryID,{state:"failed",error:"条目已移除或发生变化，未自动恢复。"});
+        continue;
+      }
+      const available = await hasUsablePDF(item);
+      if (!this.enabled() || QueueStore.find(entry.itemKey,entry.libraryID)?.state !== "waiting_auth") continue;
+      if (available) {
+        QueueStore.patch(entry.itemKey,entry.libraryID,{state:"done",error:undefined,diagnosticMessage:"已有可用 PDF，无需再次提交。"});
+        continue;
+      }
+      if (entry.resumePoll || entry.submittedAt || entry.taskUUID || entry.taskCode || entry.resourceUUID) {
         QueueStore.patch(entry.itemKey, entry.libraryID, { state: "submitted", error: undefined });
         continue;
       }
-      const item: any = Zotero.Items.get(entry.itemID);
-      if (!item?.isRegularItem?.() || await hasUsablePDF(item)) continue;
       const md = extractItemMetadata(item);
       if (md.queryText) list.push(md);
+      else QueueStore.patch(entry.itemKey,entry.libraryID,{state:"failed",error:"缺少检索信息，请核对文献。"});
     }
     const result = list.length ? await this.enqueueMetadata(list, true)
       : { queued: 0, native: 0, skipped: 0, failed: 0, waitingAuth: 0, waitingQuota: 0 };
@@ -384,7 +441,7 @@ export class FlowEngine {
       catch (e) {
         if (e instanceof JLSSAuthRequiredError) {
           for (const entry of active) {
-            QueueStore.patch(entry.itemKey, entry.libraryID, { state: "waiting_auth", source: "jlss", error: e.message });
+            QueueStore.patch(entry.itemKey, entry.libraryID, { state: "waiting_auth", resumePoll:true, source: "jlss", error: e.message });
           }
           return;
         }
@@ -500,6 +557,10 @@ export class FlowEngine {
           });
         }
         catch (e) {
+          if (e instanceof JLSSAuthRequiredError) {
+            QueueStore.patch(entry.itemKey,entry.libraryID,{state:"waiting_auth",resumePoll:true,source:"jlss",error:e.message});
+            continue;
+          }
           const message = e instanceof Error ? e.message : String(e);
           if (entry.retrievalStrategy === "jlss_then_zotero") {
             const fallbackFound = await this.tryNativeFallback(

@@ -42,7 +42,7 @@
       case "failed": return "处理已结束。检查下方原因后重新获取，或移除本地记录。";
       case "cancelled": return "本地处理已停止；需要时可重新获取或移除记录。";
       case "review": return "点击论文检查 PDF，一致后点击“确认 PDF 正确”；也可重新自动核验。";
-      case "waiting_auth": return "点击“聚联登录”。验证成功后继续等待登录的任务。";
+      case "waiting_auth": return "已保留任务，自动复查登录状态。也可点击“聚联登录”，已提交的任务只查询进度。";
       case "waiting_quota": return `计划 ${time(row.retryAfter)} 后自动尝试。Zotero 未运行时将在下次启动后继续；可用“停止选中”取消。`;
       case "done": return "全文已在 Zotero 中。可移除本地记录，保留 PDF。";
       case "queued": return "等待提交全文请求。";

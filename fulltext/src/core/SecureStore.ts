@@ -21,12 +21,13 @@ export class SecureStore {
   static async set(id: string, value: string): Promise<void> {
     const loginManager = Services.logins as any;
     const existing = await this.find(id);
-    if (existing) loginManager.removeLogin(existing);
-    if (!value) return;
+    if (!value) { if (existing) loginManager.removeLogin(existing); return; }
+    if (existing?.password === value) return;
     const loginInfo = Components.classes[
       "@mozilla.org/login-manager/loginInfo;1"
     ].createInstance(Components.interfaces.nsILoginInfo);
     loginInfo.init(ORIGIN, null, HTTP_REALM, id, value, "", "");
+    if (existing) { await loginManager.modifyLogin(existing, loginInfo); return; }
     if (loginManager.addLoginAsync) await loginManager.addLoginAsync(loginInfo);
     else loginManager.addLogin(loginInfo);
   }

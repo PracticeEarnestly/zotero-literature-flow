@@ -74,14 +74,9 @@ export class AuthManager {
         const storage = this.storageForOrigin(origin);
         if (!storage) continue;
         const token = this.extractTokenFromStorage(storage);
-        if (token) {
-          await this.setToken(token);
-          return token;
-        }
+        if (token) return token;
       }
-      catch (e) {
-        Zotero.debug(`FullTextFlow: unable to inspect JLSS web storage for ${origin}: ${e instanceof Error ? e.message : String(e)}`);
-      }
+      catch (_) { /* Protected or unavailable storage. */ }
     }
     return "";
   }
@@ -142,7 +137,7 @@ export class AuthManager {
         const key = String(storage.key?.(i) || "");
         const raw = String(storage.getItem?.(key) || "");
         if (!raw) continue;
-        if (/token|auth|jwt/i.test(key)) {
+        if (TOKEN_KEYS.includes(key)) {
           const direct = this.normalizeToken(raw);
           if (direct && !/^[\[{]/.test(direct)) return direct;
         }
@@ -178,14 +173,15 @@ export class AuthManager {
     return "";
   }
 
-  private static normalizeToken(value: any): string {
-    let token = String(value || "").trim();
+  static normalizeToken(value: any): string {
+    if (typeof value !== "string") return "";
+    let token = value.trim();
     if (!token) return "";
     // localStorage devtools often shows string values with surrounding quotes.
     if ((token.startsWith('"') && token.endsWith('"')) || (token.startsWith("'") && token.endsWith("'"))) {
       token = token.slice(1, -1).trim();
     }
     token = token.replace(/^Bearer\s+/i, "").trim();
-    return token;
+    return /^[^\s\x00-\x1f\x7f]{1,8192}$/.test(token) && !/^[\[{]/.test(token) ? token : "";
   }
 }

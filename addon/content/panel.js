@@ -326,7 +326,8 @@ async function refreshQueue(){
   if(queueBusy)return;queueBusy=true;
   try{queueState=await api.queue();renderAutomation();const roles={executor:'执行端','reader-standby':'阅读 / 待机',disabled:'停用'};
     const ft=queueState.fulltext;
-    $('fulltextStatus').textContent=ft.message||[ft.strategy,'未结束 '+ft.active+' 篇','其中等待额度 '+ft.quota+' 篇','失败 '+ft.failed+' 篇'].join(' · ');
+    $('fulltextStatus').textContent=ft.message||[ft.strategy,'未结束 '+ft.active+' 篇','等待额度 '+ft.quota+' 篇','等待登录 '+ft.auth+' 篇','失败 '+ft.failed+' 篇',
+      ft.auth?'队列已保留，会自动复查。可点击聚联登录':ft.verifiedAt?'API 最近可用 '+new Date(ft.verifiedAt).toLocaleString():'有任务时自动检查登录状态'].join(' · ');
     for(const id of Object.keys(fulltextWindows))$(id).disabled=!ft.strategy;
     $('state').textContent=`角色：${roles[queueState.role]} · ${queueState.paused?'已暂停':'运行中'} · 自动化：${queueState.auto?'开启':'关闭'} · 历史基线：${queueState.baseline?'已建立':'未建立'}`;
     const signature=JSON.stringify(queueState);if(signature!==queueSignature){queueSignature=signature;renderProblems();renderQueue();}else selectionState();

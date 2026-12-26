@@ -3,6 +3,8 @@
   const api = window.arguments?.[0]?.wrappedJSObject;
   const LOGIN_URL = "https://jlyl.jlss.vip/jss/";
   let lastAutoFillAt = 0;
+  let autoAttempted = false;
+  let lastProbeAt = 0;
   let probing = false;
   let fullLoginConfirmed = false;
   let closeScheduled = false;
@@ -30,8 +32,10 @@
   function pageTarget() {
     const w = contentWindow();
     if (!w) return null;
-    try { return w.wrappedJSObject || w; }
-    catch (_) { return w; }
+    try {
+      if (w.location.origin !== "https://jlyl.jlss.vip") return null;
+      return w.wrappedJSObject || w;
+    } catch (_) { return null; }
   }
 
   function normalizeToken(value) {
@@ -76,23 +80,28 @@
     return { username, password, submit, form };
   }
 
-  async function tryAutofill() {
+  async function tryAutofill(manual = false) {
+    if (!manual && autoAttempted) return false;
     const creds = api?.credentials || {};
     if (!creds.username || !creds.password) {
-      setStatus("未保存聚联账号。请关闭窗口后在“工具 → FullTextFlow 聚联账号”中设置，或在本页手动登录。", "warning");
+      setStatus("未保存聚联账号。请关闭窗口后在“工具 → Literature Flow · 全文与 PDF → FullTextFlow 聚联账号”中设置，或在本页手动登录。", "warning");
       return false;
     }
     const target = pageTarget();
     if (!target) return false;
     try {
       const controls = findLoginControls(target.document);
-      if (!controls) return false;
+      if (!controls || !controls.username) return false;
+      if (controls.form?.action && new URL(controls.form.action, LOGIN_URL).origin !== "https://jlyl.jlss.vip") return false;
+      autoAttempted = true;
       setInputValue(target, controls.username, creds.username);
       setInputValue(target, controls.password, creds.password);
       lastAutoFillAt = Date.now();
       setStatus("检测到登录页，已自动填入账号密码，正在尝试重新登录…如出现验证码，请手动完成。", "warning");
       setTimeout(() => {
         try {
+          if (pageTarget()?.document !== controls.password.ownerDocument || !controls.password.isConnected) return;
+          if (controls.form?.action && new URL(controls.form.action, LOGIN_URL).origin !== "https://jlyl.jlss.vip") return;
           if (controls.submit?.click) controls.submit.click();
           else if (controls.form?.requestSubmit) controls.form.requestSubmit();
           else if (controls.form?.submit) controls.form.submit();
@@ -133,7 +142,7 @@
       const listener = message => finish(message?.data?.token || "");
       try {
         mm.addMessageListener(topic, listener);
-        const source = `(() => { let token = \"\"; try { token = String(content.localStorage.getItem(\"token\") || content.sessionStorage.getItem(\"token\") || \"\"); } catch (_) {} sendAsyncMessage(${JSON.stringify(topic)}, { token }); })();`;
+        const source = `(() => { let token = \"\"; try { if (content.location.origin === "https://jlyl.jlss.vip") token = String(content.localStorage.getItem(\"token\") || content.sessionStorage.getItem(\"token\") || \"\"); } catch (_) {} sendAsyncMessage(${JSON.stringify(topic)}, { token }); })();`;
         mm.loadFrameScript(`data:application/javascript;charset=utf-8,${encodeURIComponent(source)}`, false);
         setTimeout(() => finish(""), 1800);
       }
@@ -231,12 +240,17 @@
     return direct || framed || { state: "unknown", method: "unavailable", path: "none" };
   }
 
-  async function probeLoginState() {
-    if (probing) return false;
+  async function probeLoginState(manual = false) {
+    if (probing || fullLoginConfirmed || (!manual && Date.now()-lastProbeAt < 9000)) return false;
+    lastProbeAt = Date.now();
     probing = true;
     try {
       const captured = await captureToken();
       const web = await probeWebSession();
+      if (browser()?.currentURI?.prePath !== "https://jlyl.jlss.vip") {
+        setStatus("请在聚联官方登录页面完成验证。","warning");
+        return false;
+      }
 
       if (!captured.token) {
         fullLoginConfirmed = false;
@@ -250,14 +264,13 @@
         return false;
       }
 
-      await api.saveToken(captured.token);
       try {
-        await api.testConnection();
+        await api.verifyToken(captured.token, web.state === "authenticated");
       }
       catch (e) {
         fullLoginConfirmed = false;
-        setStatus(`聚联 API token 验证失败：${e?.message || e}。请重新登录。`, "error");
-        if (Date.now() - lastAutoFillAt > 3500) await tryAutofill();
+        setStatus("聚联 API 暂未通过验证。原凭据和队列已保留，请检查网络或完成登录。", "warning");
+        if (web.state === "expired") await tryAutofill();
         return false;
       }
 
@@ -276,7 +289,11 @@
 
       fullLoginConfirmed = true;
       setStatus(`聚联登录成功：API 与网页会话均已验证（token: ${captured.method}; session: ${web.path}/${web.method}）。正在恢复等待任务…`, "success");
-      try { await api.resume(); } catch (_) {}
+      try { await api.resume(); }
+      catch (_) {
+        setStatus("登录已验证。暂未完成队列复查，稍后会自动重试。", "warning");
+        return true;
+      }
       if (!closeScheduled) {
         closeScheduled = true;
         setTimeout(() => { if (fullLoginConfirmed) window.close(); }, 1500);
@@ -294,6 +311,7 @@
   function load() {
     fullLoginConfirmed = false;
     closeScheduled = false;
+    lastProbeAt = 0;
     setStatus("正在加载聚联登录页并验证网页会话 + API token…");
     browser().setAttribute("src", LOGIN_URL);
   }
@@ -307,8 +325,8 @@
       }, 1100);
       setTimeout(() => probeLoginState(), 2800);
     });
-    document.getElementById("autofill").addEventListener("command", () => tryAutofill());
-    document.getElementById("detect").addEventListener("command", () => probeLoginState());
+    document.getElementById("autofill").addEventListener("command", () => tryAutofill(true));
+    document.getElementById("detect").addEventListener("command", () => probeLoginState(true));
     document.getElementById("reload").addEventListener("command", load);
     document.getElementById("external").addEventListener("command", () => api.openExternal());
     document.getElementById("close").addEventListener("command", () => window.close());

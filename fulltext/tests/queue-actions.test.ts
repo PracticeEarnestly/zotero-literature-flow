@@ -205,3 +205,61 @@ test("serialized batches share quota backoff", async () => {
   assert.deepEqual(submitted, ["A"]);
   assert.equal(store.find("B", 1).state, "waiting_quota");
 });
+
+test("session checks are idle without work, and throttle quota-only probes",async()=>{
+  const env=setup([entry("A","done"),entry("B","cancelled")]);
+  let checks=0,verified=0;
+  env.sandbox.JLSSClient.testConnection=async()=>{checks++;verified=Date.now();};
+  env.sandbox.JLSSClient.lastVerified=()=>verified;
+  await env.engine.tick();assert.equal(checks,0);
+  env.store.patch("A",1,{state:"waiting_quota",retryAfter:"2099-01-01T00:00:00Z"});
+  await env.engine.tick();await env.engine.tick();
+  assert.equal(checks,1);assert.deepEqual(env.submitted,[]);
+  assert.equal(env.store.find("A",1).state,"waiting_quota");
+});
+
+test("automatic auth resume deduplicates requests and ignores local PDFs",async()=>{
+  const env=setup([entry("A","waiting_auth"),entry("B","waiting_auth",1,{resumePoll:true}),
+    entry("C","waiting_auth"),entry("D","cancelled")],{hasPDF:(i:any)=>i.itemKey==="C"});
+  env.sandbox.JLSSClient.testConnection=async()=>true;
+  env.engine.poll=async()=>{};
+  await Promise.all([env.engine.tick(),env.engine.tick()]);
+  assert.deepEqual(env.submitted,["A"]);
+  assert.equal(env.store.find("B",1).state,"submitted");
+  assert.equal(env.store.find("C",1).state,"done");
+  assert.equal(env.store.find("D",1).state,"cancelled");
+});
+
+test("cancel while validating or awaiting submission lock never revives tasks",async()=>{
+  const env=setup([entry("A","waiting_auth")]);
+  env.sandbox.JLSSClient.testConnection=async()=>{env.store.cancel("A",1);};
+  await env.engine.tick();
+  assert.deepEqual(env.submitted,[]);assert.equal(env.store.find("A",1).state,"cancelled");
+  await env.engine.enqueueMetadata([env.items.values().next().value],true);
+  assert.deepEqual(env.submitted,[]);
+});
+
+test("expired session keeps queue, limits assisted login to one explicitly enabled attempt",async()=>{
+  const env=setup([entry("A","waiting_auth")]);
+  let checks=0,opens=0;
+  env.engine.requestLogin=async()=>{opens++;};
+  env.sandbox.JLSSClient.testConnection=async()=>{checks++;throw new env.sandbox.JLSSAuthRequiredError();};
+  await env.engine.tick();await env.engine.tick();
+  assert.equal(checks,1);assert.equal(opens,0);
+  env.prefs.set("test.assistLogin",true);
+  for(let n=0;n<3;n++){env.engine.checkAfter=0;await env.engine.tick();}
+  assert.equal(opens,1);assert.deepEqual(env.submitted,[]);
+  assert.equal(env.store.find("A",1).state,"waiting_auth");
+});
+
+test("expiry during download only resumes tracking the existing remote task",async()=>{
+  const env=setup([entry("A","pending",1,{taskUUID:"remote",retrievalStrategy:"jlss_then_zotero"})]);
+  env.sandbox.JLSSClient.listAllTasks=async()=>[{uuid:"remote",resourceUuid:"file",taskStatus:"2"}];
+  env.sandbox.JLSSClient.getDownloadURL=async()=>{throw new env.sandbox.JLSSAuthRequiredError();};
+  await env.engine.poll();
+  assert.equal(env.store.find("A",1).state,"waiting_auth");
+  env.sandbox.JLSSClient.testConnection=async()=>true;
+  env.sandbox.JLSSClient.listAllTasks=async()=>[{uuid:"remote",resourceUuid:"file",taskStatus:"1"}];
+  await env.engine.tick();
+  assert.equal(env.store.find("A",1).state,"pending");assert.deepEqual(env.submitted,[]);
+});
