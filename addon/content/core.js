@@ -231,6 +231,7 @@ var LFCore = (() => {
   class Engine {
     constructor(port, pack, state) {
       this.p = port; this.pack = pack; this.state = state || {schema:1,role:'reader-standby',paused:true,auto:false,baseline:{},tasks:[],enabledAt:null};
+      this.state.firstSeenAt ||= {};
       this.busy = false; this.chain = Promise.resolve(); this.alive = true;
     }
     serial(fn) { const next = this.chain.then(fn); this.chain = next.catch(() => {}); return next; }
@@ -258,6 +259,8 @@ var LFCore = (() => {
     async observe(item) {
       return this.serial(async () => {
         if (!this.canRun() || !this.state.auto || !this.state.enabledAt || !item.writable || item.deleted) return;
+        const identity=item.scope+'/'+item.key;
+        if(!this.state.baseline[identity])this.state.firstSeenAt[identity]??=this.p.now();
         if(item.autoExcluded){
           for(const t of this.state.tasks)if(t.parent===item.key&&t.scope===item.scope&&t.mode==='automatic'&&!['completed','cancelled'].includes(t.status)){t.generation++;t.status='cancelled';t.reason='automation-excluded';delete t.response;}
           await this.save();return;
@@ -272,6 +275,45 @@ var LFCore = (() => {
         const newItem=!old,resumeExcluded=this.state.tasks.some(t=>t.parent===item.key&&t.scope===item.scope&&t.mode==='automatic'&&t.status==='cancelled'&&t.reason==='automation-excluded');
         if (changed || newItem || resumeExcluded) await this._plan(item,target(r),'automatic',false, true);
         await this.save();
+      });
+    }
+    audit(item) {
+      const key=item.scope+'/'+item.key, firstSeen=this.state.firstSeenAt[key];
+      const level=target(rating(item.extra,item.tags,this.state.tagAdapter));
+      const tasks=this.state.tasks.filter(t=>t.scope===item.scope&&t.parent===item.key);
+      const found=inspect(item,this.pack,tasks),missing=[],issues=[];
+      const recent=firstSeen!=null && firstSeen>=this.state.enabledAt && firstSeen>=this.p.now()-30*86400000;
+      if(!item.writable||item.deleted||item.autoExcluded)issues.push('excluded');
+      if(!level)issues.push('rating');
+      for(const stage of stages.slice(0,level)){
+        const state=found[stage].state;
+        if(state==='complete')continue;
+        const entries=tasks.filter(t=>t.stage===stage);
+        if(state!=='missing')issues.push(stage+' '+state);
+        else if(entries.some(t=>t.status==='cancelled'&&t.reason==='user'))issues.push(stage+' cancelled');
+        else if(entries.some(t=>t.status==='failed'))issues.push(stage+' failed');
+        else if(entries.some(t=>!['completed','cancelled'].includes(t.status)))continue;
+        else if(entries.length)issues.push(stage+' review');
+        else missing.push(stage);
+      }
+      const eligible=!!(recent && this.state.enabledAt && this.state.baseline[key] && missing.length && !issues.length);
+      return {id:item.id,key,firstSeen,level,missing,issues,eligible,title:item.title||item.key};
+    }
+    async fillAudit(rows) {
+      return this.serial(async()=>{
+        let count=0;
+        for(const row of rows){
+          if(!this.canRun()||!this.state.auto)break;
+          const item=await this.p.get(row.id);
+          if(!item)continue;
+          const current=this.audit(item);
+          if(!current.eligible||current.key!==row.key||current.level!==row.level||
+             current.missing.some(stage=>!row.missing.includes(stage)))continue;
+          const before=this.state.tasks.length;
+          await this._plan(item,current.level,'automatic',false,false);
+          count+=this.state.tasks.length-before;
+        }
+        return count;
       });
     }
     async plan(item, level, mode='manual', regenerate=false) {
@@ -320,7 +362,8 @@ var LFCore = (() => {
         if (!t) {
           t={id:this.p.uuid(),logical,scope:item.scope,parent:item.key,itemID:item.id,stage,revision,mode,previous:force && old.note ? [old.note.key] : [],status:'queued',generation:0,attempts:0,contract:this.pack.id};
           this.state.tasks.push(t);
-        } else if (revive && ['failed','cancelled'].includes(t.status)) {t.status='queued';t.reason='explicit-retry';t.generation++;t.attempts=0;t.mode=mode;delete t.response;delete t.cachedOnly;}
+        } else if (mode==='automatic' && t.status==='failed') break;
+        else if (revive && ['failed','cancelled'].includes(t.status)) {t.status='queued';t.reason='explicit-retry';t.generation++;t.attempts=0;t.mode=mode;delete t.response;delete t.cachedOnly;}
         if (mode==='manual' && t.mode==='automatic' && !['completed','cancelled'].includes(t.status)) t.mode='manual';
       }
       await this.save();

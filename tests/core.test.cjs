@@ -304,3 +304,21 @@ test('default policy retains automatic restoration on rating change',async()=>{
 test('disabled automatic restoration does not enqueue L3 behind a cancelled L2',async()=>{
  const f=fixture(paper({extra:'rate: 2'}));await f.e.baseline([f.item]);f.e.state.auto=true;f.e.state.reviveCancelledOnPDF=false;await f.e.plan(f.item,2,'automatic');await f.e.step();const l2=f.e.state.tasks.find(t=>t.stage==='L2');await f.e.taskAction([l2.id],'cancel');f.item.extra='rate: 5';await f.e.observe(f.item);assert.equal(l2.status,'cancelled');assert.equal(f.e.state.tasks.some(t=>t.stage==='L3'),false);
 });
+test('recent audit is bounded, checks prerequisites, and never resurrects protected records',async()=>{
+ const f=fixture();await f.e.baseline([]);f.e.state.auto=true;await f.e.observe(f.item);
+ const k='user:123/PAPER001',first=f.e.state.firstSeenAt[k];f.advance();await f.e.observe(f.item);
+ assert.equal(first,f.e.state.firstSeenAt[k]);assert.deepEqual(f.e.audit(f.item).missing,[]);
+ f.e.state.tasks=[];const row=f.e.audit(f.item);assert.equal(row.eligible,true);assert.deepEqual(row.missing,['L1','L2','L3']);
+ for(const changed of [{tags:['AI:L1']},{autoExcluded:{}},{extra:'rate: 1'},{deleted:true},{writable:false},{key:'OTHER'}]){
+   const orig=f.item;f.item={...orig,...changed};assert.equal(await f.e.fillAudit([row]),0);f.item=orig;
+ }
+ assert.equal(await f.e.fillAudit([row,row]),3);assert.equal(f.calls,0);
+ await f.e.taskAction([f.e.state.tasks[0].id],'cancel');assert.equal(f.e.audit(f.item).eligible,false);
+ f.e.state.tasks=[];delete f.e.state.firstSeenAt[k];assert.equal(await f.e.fillAudit([row]),0);
+ f.e.state.firstSeenAt[k]=first;f.p.now=()=>first+31*86400000;assert.equal(await f.e.fillAudit([row]),0);
+});
+test('automatic rating changes do not discard failed saved results',async()=>{
+ const f=fixture(paper({extra:''}));await f.e.baseline([f.item]);f.e.state.auto=true;
+ const t=await cachedFailure(f);const path=t.response;f.item.extra='rate: 5';await f.e.observe(f.item);
+ assert.equal(t.response,path);assert.equal(t.status,'failed');assert.equal(f.e.state.tasks.length,1);
+});

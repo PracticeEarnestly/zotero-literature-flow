@@ -326,3 +326,18 @@ test('unknown PDF page count requires explicit override even with complete cache
 test('a new local linked-file PDF still triggers automatic work',async()=>{
  const r=runtime();r.parent.getAttachments=()=>[];await r.start();await r.configure();await r.args.api.startAutomation();const pdf={...r.items.get(2),id:4,key:'LINKPDF1',attachmentLinkMode:2};r.items.set(4,pdf);r.parent.getAttachments=()=>[4];runtime.lastObserver.notify('add','item',[4]);const i=r.timers.findIndex(t=>t.ms===2500);await r.timers.splice(i,1)[0].fn();assert.equal((await r.args.api.queue()).tasks.length,2);
 });
+test('Zotero 10/11 collection selection uses plural API and read-only checks do not index',async()=>{
+ const r=runtime();await r.start();let indexing=0;r.Zotero.Fulltext.indexItems=async()=>indexing++;
+ r.Zotero.Fulltext.getPages=async()=>({indexedPages:1,total:3});
+ const pane=r.Zotero.getMainWindow().ZoteroPane;
+ pane.getSelectedCollections=()=>[{id:2},{id:3}];pane.getSelectedCollection=()=>{throw Error('removed')};
+ r.menus[2].menus[0].menus[0].onCommand(null,{});assert.deepEqual(plain(r.args.collections),[2,3]);
+ await r.args.api.view(r.args,false);assert.equal(indexing,0);assert.equal(r.requests,0);
+});
+test('daily audit is local, skips untouched history and detects tag-only notes',async()=>{
+ const r=runtime();await r.start();await r.configure();await r.args.api.startAutomation();await r.tick();
+ const q=await r.args.api.queue();assert.equal(q.lastAudit.checked,0);
+ r.parent.tags=['AI:L1'];const report=await r.args.api.auditRecent();
+ assert.equal(report.rows[0].eligible,false);assert(report.rows[0].issues.includes('L1 review'));
+ assert.equal(r.saves,0);assert.equal(r.requests,0);
+});

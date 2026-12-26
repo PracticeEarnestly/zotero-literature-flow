@@ -66,10 +66,42 @@ async function renderSourceCatalog(){
   $('attachments').textContent=rows.length?rows.map(a=>{const type=a.type==='application/pdf'?'PDF':a.cache?'MinerU 缓存':a.markdown?'文本':'其他';const local=a.link?'网页链接':a.available?'本机可用':'本机未下载';const pages=a.pages&&Number.isFinite(a.pages.total)?` · 索引 ${a.pages.indexedPages??'?'} / ${a.pages.total} 页`:'';return `${type} · ${a.title||a.key} · ${local}${pages}${a.textChars===0?' · 无可读全文，可能为扫描件':''}${a.supplementary?' · 可能为补充材料':''}`;}).join('\n'):'请选择一篇文献以检查附件。';
   clearCachePreview();$('cacheStatus').textContent='请选择 PDF 和缓存，然后检查来源与页数。';$('bind').disabled=queueState?.role!=='executor';
 }
+let auditRows=[];
+function auditLabel(row){
+  const names={excluded:'已排除或不可写',rating:'评分冲突',cancelled:'主动取消',failed:'任务失败',...labels};
+  const issues=row.issues.map(i=>i.split(' ').map(s=>names[s]||s).join(' '));
+  if(row.missing.length)issues.push('缺少 '+row.missing.join('、'));
+  if(!row.firstSeen)issues.push('历史记录，仅供核对');
+  return issues.join(' · ');
+}
+async function checkGaps(){
+  $('checkGaps').disabled=true;$('fillGaps').disabled=true;$('auditReport').hidden=false;
+  $('auditList').replaceChildren();$('auditSummary').textContent='正在核对笔记、评分和任务记录…';
+  try{
+    const report=await api.auditRecent();auditRows=report.rows.filter(r=>r.eligible);
+    $('auditSummary').textContent='核对 '+report.checked+' 篇，另有 '+report.protectedCount+' 篇受历史保护。可补齐 '+auditRows.length+' 篇。';
+    for(const row of [...auditRows,...report.rows.filter(r=>!r.eligible)]){
+      const line=make('div');line.className='problem-row';
+      line.textContent=(row.eligible?'可补齐 · ':'保留 · ')+row.title+' · '+auditLabel(row);
+      $('auditList').appendChild(line);
+    }
+    $('fillGaps').disabled=!auditRows.length||!queueState.auto||queueState.paused;
+    $('fillGaps').textContent='补齐 '+auditRows.length+' 篇';
+  }catch(e){$('auditSummary').textContent=e.message;}
+  finally{$('checkGaps').disabled=false;}
+}
+$('checkGaps').addEventListener('click',checkGaps);
+$('fillGaps').addEventListener('click',async()=>{
+  const rows=auditRows;
+  if(!rows.length||!confirm('按当前评分补齐 '+rows.length+' 篇，最多新增 '+rows.reduce((n,r)=>n+r.missing.length,0)+' 个阶段任务，可能调用模型。已有笔记保留。'))return;
+  $('fillGaps').disabled=true;
+  try{const n=await api.fillAudit(rows);await refreshQueue();await checkGaps();$('auditSummary').textContent='已新增 '+n+' 个任务。'+$('auditSummary').textContent;}
+  catch(e){$('auditSummary').textContent=e.message;}
+});
 async function refresh(){
   latest=await api.view(args,$('recursive').checked);
   $('items').replaceChildren();
-  for(const i of latest.items){const tr=make('tr');for(const text of [i.title,`${i.rating.value??'未评分'} (${i.rating.source}; ${i.rating.status})`,['L1','L2','L3'].map(s=>s+': '+labels[i.levels[s].state]+(i.levels[s].shared?' / 旧 Note':'')).join('\n')+(i.remoteProgress?.length?'\nP520 请求：'+i.remoteProgress.map(r=>'L'+r.level+' '+({submitted:'已提交，等待同步',queued:'已接收，排队中',running:'处理中',waiting:'等待处理',failed:'处理失败',review:'需要核对',syncing:'状态同步中'}[r.state]||r.state)).join('、'):''),exclusionLabel(i.autoExcluded),inputLabel(i.input)]){const td=make('td');td.textContent=text;tr.appendChild(td);}$('items').appendChild(tr);}
+  for(const i of latest.items){const tr=make('tr');for(const text of [i.title,`${i.rating.value??'未评分'} (${i.rating.source}; ${i.rating.status})`,['L1','L2','L3'].map(s=>s+': '+labels[i.levels[s].state]+(i.levels[s].shared?' / 旧 Note':'')).join('\n')+(i.remoteProgress?.length?'\nP520 请求：'+i.remoteProgress.map(r=>'L'+r.level+' '+({submitted:'已提交，等待同步',queued:'已接收，排队中',running:'处理中',waiting:'等待处理',failed:'处理失败',review:'需要核对',syncing:'状态同步中'}[r.state]||r.state)).join('、'):''),exclusionLabel(i.autoExcluded)+(i.audit?'\n'+(i.audit.firstSeen?'首次发现 '+new Date(i.audit.firstSeen).toLocaleString():'无首次发现时间')+'\n'+auditLabel(i.audit):''),inputLabel(i.input)]){const td=make('td');td.textContent=text;tr.appendChild(td);}$('items').appendChild(tr);}
   $('summary').textContent=`选择 ${latest.items.length} 篇。只读预览不会请求模型或改写标签。补齐按有效 Note 判断，待核对条目不会自动重算。`;
   await refreshQueue();
   await renderSourceCatalog();
@@ -135,6 +167,8 @@ function renderQueue(){
 }
 function renderAutomation(){
   const q=queueState,active=q.role==='executor'&&q.auto&&!q.paused;
+  $('auditSection').hidden=q.role!=='executor';
+  $('auditHint').textContent='检查近 30 天首次发现的文献，历史记录只核对。'+(q.lastAudit?' 上次自动检查 '+new Date(q.lastAudit.at).toLocaleString()+' · 可补齐 '+q.lastAudit.gaps+' 篇 · 需核对 '+q.lastAudit.review+' 篇':' 每日自动检查，不自动重跑。');
   $('automationStatus').textContent=active?'自动处理已开启':q.auto&&q.paused?'自动处理已暂停':q.role!=='executor'?'本机仅阅读，未开启自动处理':'自动处理未开启';
   $('automationHint').textContent=active?'Zotero 打开时运行。暂停会同时暂停手动任务。':q.auto&&q.paused?'点击继续即可恢复，原有任务与历史记录保留。':!q.connectionReady?'首次使用：展开高级设置，填写模型连接。':'点击开启，由本机负责后续文献处理。';
   $('automationToggle').textContent=active?'暂停自动处理':!q.connectionReady?'设置并开启':q.auto&&q.paused?'继续自动处理':'开启自动处理';
