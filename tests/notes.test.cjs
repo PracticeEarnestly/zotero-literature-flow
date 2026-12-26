@@ -83,3 +83,19 @@ test('combined-note parser ignores legacy h3 headings and needs no metadata in t
  const p=N.assemble(item([source]),pack,[]),combined=asNote(p),parsed=N.split(combined);
  assert.deepEqual(Object.keys(parsed.blocks),['L2']);assert(parsed.blocks.L2.body.includes('[L2] Evidence Card'));assert(!p.html.includes('data-lf-record'));assert(!C.visible(p.html).includes('LF_RECORD_V1'));
 });
+
+test('embedded summaries are not independent LF records and cannot be overwritten',()=>{
+ const target=asNote(N.assemble(item([note('L2',1)]),pack,[]));
+ target.html=target.html.replace('</div>','<p>SUMMARY: Historical summary retained at the end of an evidence card.</p></div>');
+ const paper={...item([target]),tags:['AI:L1']};
+ assert(C.inspect(paper,pack).L1.historical);
+ assert.equal(C.inspect({...paper,key:'OTHER'},pack).L1.state,'review');
+ assert.deepEqual(N.assemble(paper,pack,[]).records.map(r=>r.stage),['L2']);
+ assert.throws(()=>N.assemble(paper,pack,[],note('L2',2).html),/protected-summary/);
+});
+test('historical summary recognition does not make a note eligible for retirement',()=>{
+ const n={id:33,key:'OLD',tags:['AI-Generated'],html:'AI 管家 - Test\nSUMMARY: Previous summary without modern fields, do not retire.\n[L2] Evidence Card\n'+pack.stages.L2.sections.map(s=>s+'\nSupporting line.').join('\n')};
+ const paper={...item([n,note('L3',4)]),tags:['AI:L1']};
+ const plan=N.assemble(paper,pack,[],null,{}, {latestOnly:true,deleteSources:true});
+ assert(!plan.retire.includes(n.id));
+});

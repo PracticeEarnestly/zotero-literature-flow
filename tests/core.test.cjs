@@ -375,3 +375,22 @@ test('manual fill, lower ratings and exclusions cannot discard a failed response
  await f.e.plan(f.item,1);f.item.extra='rate: 8';await f.e.observe(f.item);f.item.autoExcluded={};await f.e.observe(f.item);
  assert(t.response);assert.equal(t.status,'failed');assert.equal(f.calls,0);
 });
+
+test('recognize old summary only with provenance and real body, without relaxing new outputs',async()=>{
+ const body='SUMMARY: Older structured evidence without a data availability field.';
+ const old={key:'OLD',tags:['AI-Generated'],html:'AI 管家 - Study\n'+body};
+ const f=fixture(paper({tags:['AI:L1'],notes:[old],extra:''}));
+ assert.equal(f.e.audit(f.item).historical,true);
+ await f.e.plan(f.item,1);assert.equal(f.e.state.tasks.length,0);
+ for(const html of ['AI 管家 - Study\nSUMMARY: short',body,'AI 管家 - Study\nSUMMARY: 生成失败'+'x'.repeat(40)])
+   assert.equal(C.inspect({...f.item,notes:[{...old,html}]},pack).L1.state,'review');
+ assert.equal(C.inspect({...f.item,notes:[old,{...old,key:'OTHER'}]},pack).L1.state,'conflict');
+ assert.equal(C.inspect({...f.item,notes:[{...old,tags:['AI-Butler-Chat']}]},pack).L1.state,'review');
+ const broken=output('L1');broken.text=broken.text.replace('DATA_AVAILABILITY: NotReported','');assert.throws(()=>C.validate(broken,'L1',pack));
+});
+test('FINAL SUMMARY L3 must still pass all required sections',()=>{
+ const n={key:'OLD',tags:['AI-Generated'],html:'FINAL SUMMARY: [L3] Deep Reading Note\n'};
+ assert(!C.legacyStages(n,pack).includes('L3'));
+ n.html+=pack.stages.L3.sections.map(s=>s+'\nEvidence from the paper.').join('\n');
+ assert(C.legacyStages(n,pack).includes('L3'));
+});

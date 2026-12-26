@@ -6,7 +6,7 @@ const finished=t=>['completed','cancelled'].includes(t.status);
 const paperKey=t=>t.scope+'/'+t.parent;
 const make=tag=>document.createElementNS('http://www.w3.org/1999/xhtml',tag);
 const taskLabels={queued:'排队中',running:'正在处理',waiting:'等待中',ready_to_commit:'准备保存',completed:'已完成',failed:'失败',cancelled:'已取消'};
-const reasonLabels={'review-combined-note-format':'综合笔记结构已改变，请先核对','review-note-changed':'笔记同时被修改，已停止写入','review-conflicting-notes':'存在重复或冲突的笔记，请核对','review-prerequisite':'前一级结果需核对，已停止后续生成','output-tags-json':'标签格式无法解析；可先检查已存结果','output-tags-boundary':'标签区块缺失或边界异常；可先检查已存结果','output-missing-sections':'缺少必需章节；可先检查已存结果','checking-saved-response':'正在检查已存结果（不调用模型）','review-saved-response-missing':'已存结果缺失，需核对后重新请求','review-source-changed':'全文来源发生变化，核对后可重新请求','review-pdf-binding-missing':'绑定的主文 PDF 已不存在，请重新选择来源','pdf-added-recheck':'已添加 PDF，排队检查文件','waiting-pdf':'条目下缺少 PDF 附件','waiting-local-pdf':'PDF 尚未下载','waiting-fulltext-coverage':'全文索引不完整','waiting-fulltext-cache':'尚无全文缓存','waiting-stale-index':'全文索引需更新','waiting-main-pdf-selection':'需选择主文 PDF','waiting-prerequisite':'等待前一级结果','waiting-fulltext-too-long':'全文超出长度限制',paused:'队列已暂停',user:'已由你取消','rating-lowered':'评分降低','automation-disabled':'自动化已关闭','automation-excluded':'符合自动排除规则','explicit-retry':'等待重试'};
+const reasonLabels={'review-protected-summary':'原笔记含历史摘要，已阻止覆盖。请先核对原文。','review-combined-note-format':'综合笔记结构已改变，请先核对','review-note-changed':'笔记同时被修改，已停止写入','review-conflicting-notes':'存在重复或冲突的笔记，请核对','review-prerequisite':'前一级结果需核对，已停止后续生成','output-tags-json':'标签格式无法解析；可先检查已存结果','output-tags-boundary':'标签区块缺失或边界异常；可先检查已存结果','output-missing-sections':'缺少必需章节；可先检查已存结果','checking-saved-response':'正在检查已存结果（不调用模型）','review-saved-response-missing':'已存结果缺失，需核对后重新请求','review-source-changed':'全文来源发生变化，核对后可重新请求','review-pdf-binding-missing':'绑定的主文 PDF 已不存在，请重新选择来源','pdf-added-recheck':'已添加 PDF，排队检查文件','waiting-pdf':'条目下缺少 PDF 附件','waiting-local-pdf':'PDF 尚未下载','waiting-fulltext-coverage':'全文索引不完整','waiting-fulltext-cache':'尚无全文缓存','waiting-stale-index':'全文索引需更新','waiting-main-pdf-selection':'需选择主文 PDF','waiting-prerequisite':'等待前一级结果','waiting-fulltext-too-long':'全文超出长度限制',paused:'队列已暂停',user:'已由你取消','rating-lowered':'评分降低','automation-disabled':'自动化已关闭','automation-excluded':'符合自动排除规则','explicit-retry':'等待重试'};
 reasonLabels['eligibility-lost']='条目失效或不再符合执行条件';
 Object.assign(reasonLabels,{
   'review-interrupted-request':'上次请求中断，未找到结果。请核对后再请求',
@@ -79,6 +79,7 @@ let auditRows=[];
 function auditLabel(row){
   const names={excluded:'已排除或不可写',rating:'评分冲突',cancelled:'主动取消',failed:'任务失败',...labels};
   const issues=row.issues.map(i=>i.split(' ').map(s=>names[s]||s).join(' '));
+  if(row.reason)issues.push(row.reason);
   if(row.missing.length)issues.push('缺少 '+row.missing.join('、'));
   if(!row.firstSeen)issues.push('历史记录，仅供核对');
   return issues.join(' · ');
@@ -88,10 +89,28 @@ async function checkGaps(){
   $('auditList').replaceChildren();$('auditSummary').textContent='正在核对笔记、评分和任务记录…';
   try{
     const report=await api.auditRecent();auditRows=report.rows.filter(r=>r.eligible);
-    $('auditSummary').textContent='核对 '+report.checked+' 篇，另有 '+report.protectedCount+' 篇受历史保护。可补齐 '+auditRows.length+' 篇。';
+    $('auditSummary').textContent='核对 '+report.checked+' 篇，识别旧摘要 '+report.historical+' 篇（含同一笔记多版本 '+report.multiple+' 篇），另有 '+report.protectedCount+' 篇受历史保护。可补齐 '+auditRows.length+' 篇。';
     for(const row of [...auditRows,...report.rows.filter(r=>!r.eligible)]){
       const line=make('div');line.className='problem-row';
       line.textContent=(row.eligible?'可补齐 · ':'保留 · ')+row.title+' · '+auditLabel(row);
+      const action=(title,run)=>{
+        const b=make('button');b.textContent=title;
+        b.onclick=async()=>{b.disabled=true;try{await run();}catch(e){message(e.message);}finally{b.disabled=false;}};
+        line.appendChild(b);
+      };
+      action('定位文献',()=>api.locateAudit(row));
+      if(row.backupCandidate){
+        const preview=make('div');preview.hidden=true;
+        action('查看备份摘要',async()=>{
+          if(!preview.hidden){preview.hidden=true;return;}
+          const summaries=await api.backupSummaries(row);
+          preview.replaceChildren();
+          for(const text of summaries){const p=make('p');p.textContent=text;preview.appendChild(p);}
+          if(!summaries.length)preview.textContent='本机未找到可确认的摘要备份。';
+          preview.hidden=false;
+        });
+        line.appendChild(preview);
+      }
       $('auditList').appendChild(line);
     }
     $('fillGaps').disabled=!auditRows.length||!queueState.auto||queueState.paused;

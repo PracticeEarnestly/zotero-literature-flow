@@ -90,7 +90,7 @@ var LiteratureFlow = (() => {
   async function auditRecent(){
     if(engine.state.role!=='executor')throw new Error('请在执行端检查遗漏');
     const rows=[],cutoff=Date.now()-30*86400000;
-    let checked=0,protectedCount=0;
+    let checked=0,protectedCount=0,historical=0,multiple=0;
     const known=new Set(engine.state.tasks.filter(t=>t.mode==='automatic').map(t=>t.scope+'/'+t.parent));
     for(const lib of Zotero.Libraries.getAll()){
       if(lib.libraryID!==Zotero.Libraries.userLibraryID && !(lib.libraryType==='group'&&config.allowedGroups.includes(lib.groupID)))continue;
@@ -101,18 +101,20 @@ var LiteratureFlow = (() => {
         const item=await get(raw.id);
         if(!item)continue;
         const row=engine.audit(item);checked++;
+        if(row.historical)historical++;
+        if(row.versions>1)multiple++;
         if(row.eligible||row.issues.length)rows.push(row);
       }
     }
-    return {checked,protectedCount,rows,at:Date.now()};
+    return {checked,protectedCount,historical,multiple,rows,at:Date.now()};
   }
   let retryAuditAt=0;
   async function dailyAudit(){
-    if(!engine.canRun()||!engine.state.auto||!engine.state.enabledAt||Date.now()<retryAuditAt||Date.now()-(engine.state.lastAudit?.at||0)<86400000)return;
+    if(!engine.canRun()||!engine.state.auto||!engine.state.enabledAt||Date.now()<retryAuditAt||(engine.state.lastAudit?.format===2&&Date.now()-engine.state.lastAudit.at<86400000))return;
     retryAuditAt=Date.now()+300000;
-    const {checked,rows,at}=await auditRecent();
+    const {checked,historical,multiple,rows,at}=await auditRecent();
     if(!engine.canRun()||!engine.state.auto)return;
-    engine.state.lastAudit={at,checked,gaps:rows.filter(r=>r.eligible).length,review:rows.filter(r=>r.issues.some(i=>/review|deleted|conflict|rating/.test(i))).length};
+    engine.state.lastAudit={format:2,at,checked,historical,multiple,gaps:rows.filter(r=>r.eligible).length,review:rows.filter(r=>r.issues.some(i=>/review|deleted|conflict|rating/.test(i))).length};
     await engine.save();
   }
   async function reconcilePDFs(){
@@ -552,6 +554,28 @@ var LiteratureFlow = (() => {
       config.excludedCollectionKeys=config.excludedCollectionKeys.filter(value=>value!==identity);saveConfig();const result=await applyExclusionRules();return {...await api.exclusions(),...result};
     },
     auditRecent,
+    async backupSummaries(row){
+      const item=await get(row.id),summaries=new Set();
+      if(engine.state.role!=='executor'||!item||item.deleted||!item.writable||item.scope+'/'+item.key!==row.key||
+         !engine.audit(item).backupCandidate)return [];
+      const folder=PathUtils.join(dir,'note-backups');
+      if(!await IOUtils.exists(folder))return [];
+      for(const file of await IOUtils.getChildren(folder)){
+        if(!file.endsWith('.json'))continue;
+        try{
+          const saved=await read(file);
+          if(saved?.parent!==item.key||saved.scope!==item.scope||!Array.isArray(saved.notes))continue;
+          for(const note of saved.notes)for(const text of C.historicalSummaries(note,item))summaries.add(text);
+        }catch(e){Zotero.debug('[Literature Flow] skipped unreadable note backup');}
+      }
+      return [...summaries];
+    },
+    async locateAudit(row){
+      const current=await get(row.id);
+      if(!current||current.deleted||current.scope+'/'+current.key!==row.key)throw new Error('原条目已移除或不可访问');
+      const pane=Zotero.getActiveZoteroPane?.()||Zotero.getMainWindow().ZoteroPane;
+      await pane.selectItem(current.id);pane.document?.defaultView?.focus();
+    },
     async fillAudit(rows){return engine.fillAudit(rows);},
     // Local read-only handoff for a future integrated acquisition module.
     async fulltextNeeds(){
@@ -578,7 +602,7 @@ var LiteratureFlow = (() => {
     async consolidate(args,recursive,options={}){
       if(engine.state.role!=='executor')throw new Error('请在执行设备上整合笔记');
       if(typeof options==='boolean')options={deleteSources:options,latestOnly:options};
-      const selectedItems=await selected(args,recursive),destructive=!!(options.latestOnly||options.deleteSources),items=destructive?selectedItems.filter(item=>item.notes.some(n=>!n.tags.includes('LF:Combined')&&N.sourceStages(n,pack).length)):selectedItems,result=[];
+      const selectedItems=await selected(args,recursive),destructive=!!(options.latestOnly||options.deleteSources),items=destructive?selectedItems.filter(item=>item.notes.some(n=>!n.tags.includes('LF:Combined')&&N.sourceStages(n,pack).length&&!C.protectedSummary(n,item,pack))):selectedItems,result=[];
       const notify=value=>{try{options.onProgress?.(value);}catch{/* UI callbacks are optional. */}};
       const mergeOptions={latestOnly:!!options.latestOnly,deleteSources:!!options.deleteSources};
       return engine.serial(async()=>{
@@ -593,7 +617,7 @@ var LiteratureFlow = (() => {
     async consolidationPreview(args,recursive){
       const items=await selected(args,recursive),rows=[];
       for(const item of items){
-        const sources=item.notes.filter(n=>!n.tags.includes('LF:Combined')).map(n=>({note:n,stages:N.sourceStages(n,pack)})).filter(x=>x.stages.length);
+        const sources=item.notes.filter(n=>!n.tags.includes('LF:Combined')&&!C.protectedSummary(n,item,pack)).map(n=>({note:n,stages:N.sourceStages(n,pack)})).filter(x=>x.stages.length);
         if(!sources.length)continue;
         const duplicates=C.stages.filter(stage=>sources.filter(x=>x.stages.includes(stage)).length>1);
         const plan=N.assemble(item,pack,engine.state.tasks,null,{}, {latestOnly:true,deleteSources:true});
@@ -694,6 +718,7 @@ var LiteratureFlow = (() => {
         for(const i of items){if(!i.writable || i.deleted)continue;const states=C.inspect(i,pack,engine.state.tasks);
           for(const [stage,v] of Object.entries(states)){
             if(v.state!=='complete')continue;
+            if(action==='protect'&&v.historical)continue;
             if(action==='protect' && v.shared){
               await atomic(PathUtils.join(dir,'legacy-'+i.key+'-'+v.note.key+'.json'),{note:v.note,hash:hash(v.note.html)});
               const record={stage,revision:0,task:uuid(),parent:i.key,scope:i.scope,prompt:'legacy-protected',source:'LEGACY_TEXT',created:new Date().toISOString(),previous:[v.note.key]};

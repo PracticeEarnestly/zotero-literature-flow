@@ -54,7 +54,7 @@ var LFNotes = (()=>{
   function legacyText(note,stage){
     // Preserve the original Note separately; import only the validated level.
     const text=C.visible(note.html.replace(/<\/t[dh]>/gi,' | ').replace(/<\/tr>/gi,'\n'));
-    const marks=[...text.matchAll(/^\s*\[(L2|L3)\]\s*(?:Evidence\s*Card|Deep\s*Reading).*$/gim)];
+    const marks=[...text.matchAll(/^\s*(?:FINAL SUMMARY\s*[:：]\s*)?\[(L2|L3)\]\s*(?:Evidence\s*Card|Deep\s*Reading).*$/gim)];
     if(stage==='L1')return text.slice(0,marks[0]?.index??text.length).trim();
     const i=marks.findIndex(m=>m[1].toUpperCase()===stage);if(i<0)throw new Error('review-legacy-block');
     return text.slice(marks[i].index,marks[i+1]?.index??text.length).trim();
@@ -107,26 +107,30 @@ var LFNotes = (()=>{
     const states=C.inspect(item,pack,history),blocks=parts.blocks;
     if(target&&C.records(target).some(r=>r.parent!==item.key||r.scope!==item.scope))throw new Error('review-note-owner');
     const selections=[];
+    // A summary embedded in an older block cannot safely be separated,
+    // ranked or deleted. Leave its original note intact during consolidation.
+    const protectedNote=n=>C.protectedSummary(n,item,pack);
     if(options.latestOnly){
       for(const stage of C.stages){
-        const sources=all.filter(n=>n.key!==target?.key&&!((n.tags||[]).includes('LF:Combined'))).flatMap(n=>{const block=sourceBlock(n,stage,item,pack,formatted);return block?[{note:n,block}]:[];});
+        const sources=all.filter(n=>!protectedNote(n)&&n.key!==target?.key&&!((n.tags||[]).includes('LF:Combined'))).flatMap(n=>{const block=sourceBlock(n,stage,item,pack,formatted);return block?[{note:n,block}]:[];});
         const origin=blocks[stage]&&all.find(n=>n.key===blocks[stage].record.originKey),current=blocks[stage]&&candidate(target,blocks[stage],true,origin||target);
         const ranked=[...(current?[current]:[]),...sources.map(x=>candidate(x.note,x.block))].sort(later),chosen=ranked[ranked.length-1];
         if(ranked.length)selections.push({stage,candidates:ranked.map(c=>({id:c.note.id,key:c.note.key,current:c.current,selected:c===chosen,at:c.rank.at,basis:c.rank.basis,dateModified:c.note.dateModified||null,dateAdded:c.note.dateAdded||null}))});
+        if(chosen&&!chosen.current&&target&&protectedNote(target)&&blocks[stage])throw new Error('review-protected-summary');
         if(chosen&&!chosen.current)blocks[stage]={...chosen.block,after:''};
       }
     }else for(const stage of C.stages){
         if(states[stage].state==='conflict')throw new Error('review-conflicting-notes');
-        if(blocks[stage]||states[stage].state!=='complete')continue;
+        if(blocks[stage]||states[stage].state!=='complete'||states[stage].historical)continue;
         const n=states[stage].note,parsed=sourceBlock(n,stage,item,pack,formatted);blocks[stage]={...parsed,after:''};
     }
-    if(incoming){const p=singleBody({html:incoming,tags:['LF:Note']});const old=blocks[p.record.stage];p.record={...p.record,previous:[...new Set([...(p.record.previous||[]),...(old?.record.previous||[])])]};blocks[p.record.stage]={...p,after:old?.after||''};}
+    if(incoming){const p=singleBody({html:incoming,tags:['LF:Note']});const old=blocks[p.record.stage];if(old&&target&&protectedNote(target))throw new Error('review-protected-summary');p.record={...p.record,previous:[...new Set([...(p.record.previous||[]),...(old?.record.previous||[])])]};blocks[p.record.stage]={...p,after:old?.after||''};}
     if(!Object.keys(blocks).length)throw new Error('review-no-complete-results');
     for(const block of Object.values(blocks))block.body=cleanBody(block.body);
     const available=C.stages.filter(s=>blocks[s]);
     const html=parts.prefix+available.map(s=>'<h3>['+s+'] '+titles[s]+'</h3>'+blocks[s].body).join('')+parts.suffix;
     const archive=options.latestOnly?[]:live.filter(n=>n.key!==target?.key&&(n.tags||[]).includes('LF:Note')&&C.records(n).length&&C.records(n).every(r=>blocks[r.stage]?.record.task===r.task)).map(n=>n.id);
-    const retire=options.deleteSources?all.filter(n=>n.key!==target?.key&&!(n.tags||[]).includes('LF:Combined')&&sourceStages(n,pack).length).map(n=>n.id):[];
+    const retire=options.deleteSources?all.filter(n=>!protectedNote(n)&&n.key!==target?.key&&!(n.tags||[]).includes('LF:Combined')&&sourceStages(n,pack).length).map(n=>n.id):[];
     return {html,target,archive,retire,selections,records:C.stages.filter(s=>blocks[s]).map(s=>blocks[s].record)};
   }
   return {singleBody,split,assemble,legacyText,sourceStages,inferRecords,sourceTimestamp};

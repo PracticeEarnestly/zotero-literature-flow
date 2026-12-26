@@ -168,11 +168,29 @@ var LFCore = (() => {
   function marker(note) {return records(note)[0] || null;}
   const stageIdentity=v=>v.note.record ? 'lf-task:'+v.note.record.task+':'+v.note.record.revision : v.note.key;
   const dependencyMatches=(v,id)=>stageIdentity(v)===id || v.note.key===id || v.note.record?.originKey===id;
+  // Old Butler summaries predate the data availability contract. Recognition
+  // is read-only: it is never a source of data tags or a licence to retire a note.
+  function historicalSummaries(note,item) {
+    const tags=note.tags||[],text=visible(note.html);
+    if(tags.includes('LF:Archive')||tags.includes('AI-Butler-Chat'))return [];
+    if(tags.includes('LF:Note')||tags.includes('LF:Combined')){
+      const rs=records(note);
+      if(!tags.includes('LF:Combined')||!tags.includes('LF:Note')||!item.tags.includes('AI:L1')||
+         !rs.length||rs.some(r=>r.parent!==item.key||r.scope!==item.scope||r.stage==='L1'))return [];
+    }else if(!tags.some(t=>['AI-Generated','AI-Summary'].includes(t))||
+             !/^\s*AI 管家\s*[-–—]/m.test(text)||
+             !(/AI_BUTLER_LLM_BLOCK_BEGIN::v1::llm-summary-/.test(note.html)||item.tags.includes('AI:L1')))return [];
+    return [...new Set([...text.matchAll(/^[ \t]*SUMMARY[ \t]*[:：][ \t]*([^\r\n]+)/gim)]
+      .map(m=>m[1].trim()).filter(s=>s.replace(/[^\p{L}\p{N}]/gu,'').length>=24 &&
+        !/^(?:error\b|failed\b|错误|生成失败|无法生成|DATA_AVAILABILITY|ZOTERO_TAGS_JSON)/i.test(s)))];
+  }
+  const protectedSummary=(note,item,pack)=>historicalSummaries(note,item).length>0&&!legacyStages(note,pack).includes('L1');
   function inspect(item, pack, history = []) {
     const result = {};
     const notes = (item.notes || []).filter(n=>!(n.tags||[]).includes('LF:Archive'));
     const legacy = new Map(notes.map(n => [n.key,legacyStages(n,pack)]));
-    const unknown = notes.some(n => !marker(n) && (/\[L[123]\]|AI_BUTLER|DATA_AVAILABILITY/.test(visible(n.html)) || (n.tags || []).some(t => ['LF:Note','AI-Generated','AI-Summary','AI-DeepRead','AI-Butler-Chat','Literature Flow'].includes(t))) && !legacy.get(n.key).length);
+    const historical=new Map(notes.map(n=>[n.key,legacy.get(n.key).includes('L1')?[]:historicalSummaries(n,item)]));
+    const unknown = notes.some(n => !marker(n) && (/\[L[123]\]|AI_BUTLER|DATA_AVAILABILITY/.test(visible(n.html)) || (n.tags || []).some(t => ['LF:Note','AI-Generated','AI-Summary','AI-DeepRead','AI-Butler-Chat','Literature Flow'].includes(t))) && !legacy.get(n.key).length && !historical.get(n.key).length);
     for (const stage of stages) {
       // A valid L2 block does not prove that an older summary/L3 block is absent.
       // Keep partial mixed Notes under review instead of regenerating their contents.
@@ -180,11 +198,15 @@ var LFCore = (() => {
         visible(n.html).includes('['+stage+']') ||
         stage === 'L1' && (n.tags || []).some(t => ['AI-Generated','AI-Summary'].includes(t))
       ));
-      const found = notes.map(n => ({...n, record:records(n).find(r=>r.stage===stage)})).filter(n => n.record ? n.record.stage === stage && n.record.parent === item.key && n.record.scope === item.scope : legacyStages(n,pack).includes(stage));
+      const found = notes.map(n => ({...n, record:records(n).find(r=>r.stage===stage)})).filter(n => n.record ? n.record.stage === stage && n.record.parent === item.key && n.record.scope === item.scope : legacy.get(n.key).includes(stage) || stage==='L1' && historical.get(n.key).length);
       const active = found.filter(n => !found.some(other=>other.key!==n.key&&(other.record?.previous||[]).includes(n.key)));
       const known = history.filter(t => t.parent === item.key && t.scope === item.scope && t.stage === stage && t.status === 'completed');
       const deleted = !active.length && known.some(t => t.noteKey && !notes.some(n => n.key === t.noteKey));
       result[stage] = active.length > 1 ? {state:'conflict',notes:active} : active.length === 1 ? {state:'complete', note:active[0], shared:!active[0].record} : {state:deleted ? 'deleted' : unknown || partial || item.tags.includes('AI:' + stage) ? 'review' : 'missing'};
+      if(stage==='L1'&&active.length===1&&historical.get(active[0].key).length){
+        result.L1.historical=true;
+        result.L1.versions=historical.get(active[0].key).length;
+      }
     }
     return result;
   }
@@ -192,7 +214,7 @@ var LFCore = (() => {
     const text = visible(note.html);
     if ((note.tags || []).includes('LF:Note')) return [];
     const levels = [];
-    const markers = [...text.matchAll(/^\s*\[(L2|L3)\]\s*(?:Evidence\s*Card|Deep\s*Reading).*$/gim)];
+    const markers = [...text.matchAll(/^\s*(?:FINAL SUMMARY\s*[:：]\s*)?\[(L2|L3)\]\s*(?:Evidence\s*Card|Deep\s*Reading).*$/gim)];
     for (let i=0; i<markers.length; i++) {
       const stage=markers[i][1].toUpperCase();
       const section=text.slice(markers[i].index,markers[i+1]?.index ?? text.length);
@@ -306,7 +328,12 @@ var LFCore = (() => {
         else missing.push(stage);
       }
       const eligible=!!(recent && this.state.enabledAt && this.state.baseline[key] && missing.length && !issues.length);
-      return {id:item.id,key,firstSeen,level,missing,issues,eligible,title:item.title||item.key};
+      const reason=found.L1.state==='review'
+        ? !(item.notes||[]).length?'仅有标签，未找到笔记'
+          : found.L2.state==='complete'||found.L3.state==='complete'?'存在高阶笔记，未找到明确的 L1 摘要':'摘要格式不完整'
+        : found.L1.state==='conflict'?'多份 L1 笔记，请核对原文':issues.some(i=>i.endsWith(' review'))?'章节不完整或有其他 AI 笔记，请核对':'';
+      return {id:item.id,key,firstSeen,level,missing,issues,eligible,title:item.title||item.key,
+        backupCandidate:found.L1.state==='review',historical:!!found.L1.historical,versions:found.L1.versions||0,reason};
     }
     async fillAudit(rows) {
       return this.serial(async()=>{
@@ -559,6 +586,6 @@ var LFCore = (() => {
       await this.save();
     }
   }
-  return {stages,escape,visible,rating,target,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
+  return {stages,escape,visible,rating,target,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
 })();
 if (typeof module !== 'undefined') module.exports = LFCore;
