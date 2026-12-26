@@ -322,3 +322,13 @@ test('automatic rating changes do not discard failed saved results',async()=>{
  const t=await cachedFailure(f);const path=t.response;f.item.extra='rate: 5';await f.e.observe(f.item);
  assert.equal(t.response,path);assert.equal(t.status,'failed');assert.equal(f.e.state.tasks.length,1);
 });
+test('archiving is reversible and never drops completed evidence or active tasks',async()=>{
+ const f=fixture();await f.e.plan(f.item,3);await f.e.step();
+ const [done,queued,cancelled]=f.e.state.tasks;await f.e.taskAction([cancelled.id],'cancel');
+ const ids=f.e.state.tasks.map(t=>t.id);
+ assert.equal(await f.e.archive(ids,true),2);assert.equal(queued.archived,undefined);
+ assert.equal(f.e.audit(f.item).eligible,false);assert.equal(done.noteKey,'NOTE1');
+ assert.equal(await f.e.archive([done.id],false),1);
+ await f.e.plan(f.item,3);assert.equal(cancelled.archived,false);assert.equal(f.calls,1);
+ assert.equal(f.e.state.tasks.length,3);
+});

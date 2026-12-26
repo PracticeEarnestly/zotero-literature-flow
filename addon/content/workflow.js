@@ -558,10 +558,13 @@ var LiteratureFlow = (() => {
       const pane=Zotero.getActiveZoteroPane?.()||Zotero.getMainWindow().ZoteroPane;
       await pane.selectItem(item.id);pane.document?.defaultView?.focus();
     },
+    async archive(ids,archived){return engine.archive(ids,!!archived);},
     async queue(){
-      const tasks=[];
-      for(const t of engine.state.tasks){const p=await Zotero.Items.getAsync(t.itemID);
-        tasks.push({...Object.fromEntries(['id','parent','stage','status','reason','mode','revision','attempts'].map(k=>[k,t[k]])),canRevalidate:(t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed')&&!!t.response,title:(typeof p?.getField==='function'&&p.getField('title'))||t.parent});
+      const tasks=[],parents=new Map();
+      for(const t of engine.state.tasks){
+        if(!parents.has(t.itemID))parents.set(t.itemID,await Zotero.Items.getAsync(t.itemID));
+        const p=parents.get(t.itemID);
+        tasks.push({...Object.fromEntries(['id','scope','parent','stage','status','reason','mode','revision','attempts','archived'].map(k=>[k,t[k]])),canRevalidate:(t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed')&&!!t.response,title:(typeof p?.getField==='function'&&p.getField('title'))||t.parent});
       }
       return {role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,baselineCount:Object.keys(engine.state.baseline).length,lastAudit:engine.state.lastAudit,connectionReady:!!config.baseURL.trim()&&!!config.model.trim(),contract:pack.id,reviveCancelledOnPDF:engine.state.reviveCancelledOnPDF!==false,tasks};
     },

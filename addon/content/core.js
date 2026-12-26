@@ -329,7 +329,7 @@ var LFCore = (() => {
         if(!target(r)||found.L1.state!=='missing'){await this.save();return false;}
         let existing=this.state.tasks.find(t=>t.scope===item.scope&&t.parent===item.key&&t.stage==='L1'&&t.revision===0);
         if(existing?.status==='cancelled'&&existing.reason==='user'&&this.state.reviveCancelledOnPDF!==false){
-          existing.status='queued';existing.reason='pdf-added';existing.mode='automatic';existing.generation++;existing.attempts=0;existing.nextAt=0;delete existing.response;delete existing.cachedOnly;
+          existing.archived=false;existing.status='queued';existing.reason='pdf-added';existing.mode='automatic';existing.generation++;existing.attempts=0;existing.nextAt=0;delete existing.response;delete existing.cachedOnly;
           await this._plan(item,target(r),'automatic',false,false);
         }else if(existing?.status==='waiting'&&/^waiting-/.test(existing.reason||'')){existing.nextAt=0;existing.lastCheckedAt=0;if(existing.reason==='waiting-pdf'){existing.status='queued';existing.reason='pdf-added-recheck';}}
         else if(!existing)await this._plan(item,target(r),'automatic',false,false);
@@ -363,7 +363,7 @@ var LFCore = (() => {
           t={id:this.p.uuid(),logical,scope:item.scope,parent:item.key,itemID:item.id,stage,revision,mode,previous:force && old.note ? [old.note.key] : [],status:'queued',generation:0,attempts:0,contract:this.pack.id};
           this.state.tasks.push(t);
         } else if (mode==='automatic' && t.status==='failed') break;
-        else if (revive && ['failed','cancelled'].includes(t.status)) {t.status='queued';t.reason='explicit-retry';t.generation++;t.attempts=0;t.mode=mode;delete t.response;delete t.cachedOnly;}
+        else if (revive && ['failed','cancelled'].includes(t.status)) {t.archived=false;t.status='queued';t.reason='explicit-retry';t.generation++;t.attempts=0;t.mode=mode;delete t.response;delete t.cachedOnly;}
         if (mode==='manual' && t.mode==='automatic' && !['completed','cancelled'].includes(t.status)) t.mode='manual';
       }
       await this.save();
@@ -373,6 +373,18 @@ var LFCore = (() => {
         const keys=new Set(items.map(i=>i.scope+'/'+i.key));
         for(const t of this.state.tasks) if(keys.has(t.scope+'/'+t.parent) && t.status!=='completed') {t.status='cancelled';t.reason='user';t.generation++;}
         await this.save();
+      });
+    }
+    async archive(ids, archived) {
+      return this.serial(async()=>{
+        if(this.state.role!=='executor')throw new Error('请在执行端管理历史记录');
+        const selected=new Set(ids);let count=0;
+        for(const t of this.state.tasks){
+          if(!selected.has(t.id)||!['completed','cancelled'].includes(t.status)||!!t.archived===archived)continue;
+          t.archived=archived;count++;
+        }
+        if(count)await this.save();
+        return count;
       });
     }
     async taskAction(ids, action) {

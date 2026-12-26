@@ -17,7 +17,8 @@ test('manifest is isolated from Butler and preview does not advertise automatic 
 test('task queue uses stable segmented filters and separated bulk controls',()=>{
  const panel=fs.readFileSync('addon/content/panel.xhtml','utf8'),css=fs.readFileSync('addon/content/panel.css','utf8');
  assert(!panel.includes('id="taskFilter"'));
- assert.equal((panel.match(/data-task-filter=/g)||[]).length,7);
+ assert.equal((panel.match(/data-task-filter=/g)||[]).length,8);
+ for(const key of ['active','attention','archived'])assert(panel.includes('data-task-filter="'+key+'"'));
  assert(panel.includes('class="selection-toolbar"'));
  assert(panel.includes('<colgroup>'));
  assert(css.includes('.task-filter.active'));
