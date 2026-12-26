@@ -72,3 +72,21 @@ test("a refresh credential is never treated as an access credential",()=>{
   const storage={length:1,key:()=>"refresh_token",getItem:(key:string)=>key==="refresh_token"?"unusable":null};
   assert.equal(env.auth.extractTokenFromStorage(storage),"");
 });
+
+test("Zotero 10 recovery supplies a live event window with JLSS principals",async()=>{
+  const source=readFileSync(new URL("../src/core/AuthManager.ts",import.meta.url),"utf8").replace(/^import .*$/gm,"").replace(/^export /gm,"");
+  const win={},context:any={
+    Zotero:{getMainWindow:()=>win},
+    Services:{io:{newURI:(u:string)=>u},scriptSecurityManager:{createContentPrincipal:(u:string)=>({url:u})}},
+    Components:{interfaces:{},classes:{"@mozilla.org/dom/localStorage-manager;1":{getService:()=>({
+      createStorage:(w:any,a:any,b:any,u:string)=>{
+        if(w!==win || a!==b || a.url!==u || u!=="https://jlyl.jlss.vip/")throw Error("unexpected context");
+        return {getItem:(name:string)=>name==="token"?"synthetic-credential":null};
+      }
+    })}}}
+  };
+  vm.runInNewContext(ts.transpileModule(source+"\nglobalThis.auth=AuthManager;",{
+    compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}
+  }).outputText,context);
+  assert.equal(await context.auth.recoverTokenFromWebStorage(),"synthetic-credential");
+});

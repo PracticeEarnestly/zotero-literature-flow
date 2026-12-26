@@ -103,6 +103,9 @@ export class AuthManager {
     // Firefox/Zotero versions expose slightly different nsIDOMStorageManager
     // signatures. Try modern Gecko first and keep legacy fallbacks.
     const attempts = [
+      // Zotero 10 requires a live window for the storage event target.
+      // Both principals still refer exclusively to the JLSS origin.
+      () => manager.createStorage?.(Zotero.getMainWindow(), principal, principal, `${origin}/`, false),
       () => manager.createStorage?.(null, principal, principal, `${origin}/`, false),
       () => manager.getLocalStorageForPrincipal?.(principal, `${origin}/`, false),
       () => manager.getStorage?.(principal, false),

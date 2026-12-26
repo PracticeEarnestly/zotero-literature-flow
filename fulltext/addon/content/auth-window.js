@@ -161,7 +161,9 @@
     return { token: "", method: "none" };
   }
 
+  // Used both directly and inside the embedded browser's content process.
   function analyzeWebSession(doc, href) {
+    if (!/^https:\/\/jlyl\.jlss\.vip\//i.test(String(href))) return { state: "unknown", method: "other-origin" };
     let hasPassword = false;
     let bodyText = "";
     try {
@@ -173,12 +175,31 @@
     const url = String(href || "").toLowerCase();
     const loginRoute = /(?:\/|#|[?&])(login|signin|sign-in|auth)(?:\/|$|[?&=])/i.test(url);
     const negativeText = /登录\s*[|/·]?\s*注册|注册\s*[|/·]?\s*登录|请(?:先)?登录|登录后(?:才能|方可|可)|立即登录|账号登录|密码登录|重新登录/i.test(bodyText);
-    const strongPositive = /退出登录|退出系统|安全退出|注销登录|log\s*out|sign\s*out/i.test(bodyText);
+
 
     if (hasPassword || loginRoute || negativeText) {
       return { state: "expired", method: hasPassword ? "password-field" : loginRoute ? "login-route" : "login-marker" };
     }
-    if (strongPositive) return { state: "authenticated", method: "logout-marker" };
+    const compact = bodyText.replace(/\s+/g,"");
+    if (compact.includes("文献传递列表") && compact.includes("定题检索记录")
+        && /定题发票开具|学术质控记录|投稿服务记录/.test(compact)) {
+      return { state: "authenticated", method: "personal-center" };
+    }
+    if (/退出登录|退出系统|安全退出|注销登录|log\s*out|sign\s*out/i.test(bodyText)) {
+      return { state: "authenticated", method: "logout-marker" };
+    }
+    // JLSS places the short "退 出" label inside the account dropdown.
+    // Require its companion links in the same menu, never a bare substring.
+    for (const menu of doc.querySelectorAll("ul, [role=menu], .el-dropdown-menu, .ant-dropdown-menu, .el-popper")) {
+      const text = String(menu.textContent || "").replace(/\s+/g,"");
+      if (text.length < 160 && text.includes("个人中心") && text.includes("我的订单")
+          && text.includes("帮助中心") && text.endsWith("退出")) {
+        return { state: "authenticated", method: "account-menu" };
+      }
+    }
+    if (compact.includes("个人中心") && compact.includes("我的订单") && compact.includes("帮助中心退出")) {
+      return { state: "authenticated", method: "visible-account-menu" };
+    }
     return { state: "unknown", method: "no-strong-marker" };
   }
 
@@ -210,20 +231,11 @@
       try {
         mm.addMessageListener(topic, listener);
         const source = `(() => {
-          let href = \"\", text = \"\", hasPassword = false;
-          try {
-            href = String(content.location?.href || \"\");
-            const doc = content.document;
-            const visible = el => { try { const r = el.getBoundingClientRect(); const s = content.getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== \"hidden\" && s.display !== \"none\"; } catch (_) { return true; } };
-            hasPassword = Array.from(doc.querySelectorAll(\"input[type=password]\")).some(visible);
-            text = String(doc.body?.innerText || doc.documentElement?.innerText || \"\").replace(/\\s+/g, \" \" ).slice(0, 120000);
-          } catch (_) {}
-          const loginRoute = /(?:\\/|#|[?&])(login|signin|sign-in|auth)(?:\\/|$|[?&=])/i.test(href.toLowerCase());
-          const negativeText = /登录\\s*[|/·]?\\s*注册|注册\\s*[|/·]?\\s*登录|请(?:先)?登录|登录后(?:才能|方可|可)|立即登录|账号登录|密码登录|重新登录/i.test(text);
-          const strongPositive = /退出登录|退出系统|安全退出|注销登录|log\\s*out|sign\\s*out/i.test(text);
-          const state = (hasPassword || loginRoute || negativeText) ? \"expired\" : strongPositive ? \"authenticated\" : \"unknown\";
-          const method = hasPassword ? \"password-field\" : loginRoute ? \"login-route\" : negativeText ? \"login-marker\" : strongPositive ? \"logout-marker\" : \"no-strong-marker\";
-          sendAsyncMessage(${JSON.stringify(topic)}, { state, method });
+          const visible = ${visible.toString()};
+          const analyze = ${analyzeWebSession.toString()};
+          let result = {state:"unknown",method:"unavailable"};
+          try { result = analyze(content.document,content.location.href); } catch (_) {}
+          sendAsyncMessage(${JSON.stringify(topic)},result);
         })();`;
         mm.loadFrameScript(`data:application/javascript;charset=utf-8,${encodeURIComponent(source)}`, false);
         setTimeout(() => finish(null), 1800);
@@ -259,7 +271,7 @@
           if (Date.now() - lastAutoFillAt > 3500) await tryAutofill();
         }
         else {
-          setStatus("网页登录页已打开，但 FullTextFlow 尚未捕获 API token。请完成聚联登录后再检测。", "warning");
+          setStatus("请在聚联页面完成登录，再点击“检测双重登录状态”。", "warning");
         }
         return false;
       }
@@ -283,7 +295,7 @@
 
       if (web.state !== "authenticated") {
         fullLoginConfirmed = false;
-        setStatus(`聚联 API 可用，但网页会话未确认（${web.method}）。请在下方页面确认账号状态或重新登录；只有双重验证通过才会显示登录成功。`, "warning");
+        setStatus("聚联 API 可用。请点击右上角头像进入个人中心，再点击“检测双重登录状态”。", "warning");
         return false;
       }
 
