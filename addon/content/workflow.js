@@ -292,10 +292,18 @@ var LiteratureFlow = (() => {
     if(!['http','https'].includes(url.scheme) || !url.host || url.host==='0.0.0.0' || url.userPass || /[?#]/.test(base))throw new Error('review-endpoint');
     return base.trim().replace(/\/+$/,'').replace(/\/chat\/completions$/,'');
   }
-  async function key() {return (await Services.logins.findLogins(LOGIN,null,'Literature Flow'))[0]?.password || '';}
+  async function storedLogins() {
+    return typeof Services.logins.searchLoginsAsync==='function'
+      ? Services.logins.searchLoginsAsync({origin:LOGIN,httpRealm:'Literature Flow'})
+      : Services.logins.findLogins(LOGIN,null,'Literature Flow');
+  }
+  async function key() {return (await storedLogins())[0]?.password || '';}
   async function setKey(value) {
-    const old=await Services.logins.findLogins(LOGIN,null,'Literature Flow');
-    for(const login of old)Services.logins.removeLogin(login);
+    const old=await storedLogins();
+    for(const login of old){
+      if(typeof Services.logins.removeLoginAsync==='function')await Services.logins.removeLoginAsync(login);
+      else Services.logins.removeLogin(login);
+    }
     if(value){const l=Components.classes['@mozilla.org/login-manager/loginInfo;1'].createInstance(Components.interfaces.nsILoginInfo);l.init(LOGIN,null,'Literature Flow','api',value,'','');await Services.logins.addLoginAsync(l);}
   }
   async function http(path,body,timeout=pack.timeoutMs) {
@@ -420,9 +428,10 @@ var LiteratureFlow = (() => {
     for(const p of panels)try{p.close();}catch{}
     if(engine){engine.alive=false;await engine.controls({});}await writeChain;
   }
+  function contextWindow(context){return context?.menuElem?.ownerDocument?.defaultView || Zotero.getActiveZoteroPane?.()?.window || Zotero.getMainWindow();}
   function contextCollections(context){
-    const main=Zotero.getMainWindow();
-    return context?.collections || (context?.collection ? [context.collection] : [main.ZoteroPane.getSelectedCollection()].filter(Boolean));
+    const pane=contextWindow(context)?.ZoteroPane;
+    return context?.collections || (context?.collection ? [context.collection] : [pane?.getSelectedCollection?.()].filter(Boolean));
   }
   function notice(headline,description){
     try{const progress=new Zotero.ProgressWindow();progress.changeHeadline(headline);progress.addDescription(description);progress.show();progress.startCloseTimer(4000);}catch{Zotero.debug('[Literature Flow] '+headline+': '+description);}
@@ -431,7 +440,7 @@ var LiteratureFlow = (() => {
     if(!Zotero.MenuManager)throw new Error('Zotero MenuManager unavailable');
     const task=(target,label,initialAction)=>({menuType:'menuitem',onShowing:(e,c)=>c.menuElem.setAttribute('label',label),onCommand:(e,c)=>open(target,c,initialAction)});
     const readL1={menuType:'menuitem',onShowing:(e,c)=>c.menuElem.setAttribute('label','阅读 L1 概览'),onCommand:async(e,c)=>{
-      try{const count=await api.openL1({selection:(c?.items||Zotero.getMainWindow().ZoteroPane.getSelectedItems()).map(i=>typeof i==='number'?i:i.id),collections:[]});if(count!==1)notice('L1 阅读','请选择一篇文献。');}
+      try{const count=await api.openL1({selection:(c?.items||contextWindow(c)?.ZoteroPane?.getSelectedItems?.()||[]).map(i=>typeof i==='number'?i:i.id),collections:[],pane:contextWindow(c)?.ZoteroPane});if(count!==1)notice('L1 阅读','请选择一篇文献。');}
       catch(error){notice('L1 阅读',error.message||String(error));}
     }};
     const actions=target=>[
@@ -463,8 +472,8 @@ var LiteratureFlow = (() => {
     }]}));
   }
   function open(target,context,initialAction='overview'){
-    const main=Zotero.getMainWindow();
-    const raw=context?.items || main.ZoteroPane.getSelectedItems();
+    const main=contextWindow(context);
+    const raw=context?.items || main?.ZoteroPane?.getSelectedItems?.() || [];
     // Zotero 9 provides one selected collection; Zotero 10 multi-select can pass collections.
     const collections=contextCollections(context);
     const args={api,selection:raw.map(i=>typeof i==='number'?i:i.id),collections:target==='main/library/collection'?collections.map(c=>typeof c==='number'?c:c.id):[],initialAction};
@@ -490,7 +499,7 @@ var LiteratureFlow = (() => {
       if(items.length!==1)return items.length;
       const stage=C.inspect(items[0],pack,engine.state.tasks).L1;
       if(stage.state!=='complete'||!stage.note?.id)throw new Error(stage.state==='missing'?'尚无 L1 概览；可右键选择“补齐至 L1 概览”。':'L1 状态为'+stage.state+'，请先在任务表核对。');
-      const pane=Zotero.getMainWindow().ZoteroPane;
+      const pane=args.pane || Zotero.getActiveZoteroPane?.() || Zotero.getMainWindow().ZoteroPane;
       if(typeof pane.openNote==='function')await pane.openNote(stage.note.id,{openInWindow:false});
       else if(typeof pane.openNoteWindow==='function')await pane.openNoteWindow(stage.note.id);
       else throw new Error('当前 Zotero 版本不支持打开笔记');

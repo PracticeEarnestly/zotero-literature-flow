@@ -20,7 +20,7 @@ function runtime(){
  const IOUtils={exists:async p=>files.has(p),read:async p=>Buffer.from(files.get(p)),copy:async(a,b)=>files.set(b,files.get(a)),readUTF8:async p=>{if(!files.has(p))throw new Error('not found');return files.get(p);},writeUTF8:async(p,v)=>files.set(p,v),makeDirectory:async()=>{},stat:async()=>({size:3,lastModified:123})};
  const context=vm.createContext({Zotero,Services,Components,IOUtils,PathUtils:path.posix,TextEncoder,AbortController,rootURI:'resource://test/',setTimeout:(fn,ms)=>{const id=++timerID;timers.push({id,fn,ms});return id;},clearTimeout:id=>{const index=timers.findIndex(t=>t.id===id);if(index>=0)timers.splice(index,1);},ChromeUtils:{importESModule:()=>({FilePicker:class{modeOpen=0;modeSave=1;returnCancel=1;file='/export.json';init(){}appendFilter(){}async show(){return 0;}}})},fetch:async(url,options)=>{assert(!tx);requests++;return {ok:true,json:async()=>url.endsWith('/models')?{data:[{id:'test'}]}:{choices:[{finish_reason:'stop',message:{content:'A supported finding.\nDATA_AVAILABILITY: NotReported\nDATA_ACCESSION: Not reported\nZOTERO_TAGS_JSON_START\n{"evidence":["Evidence:E2"]}\nZOTERO_TAGS_JSON_END'}}]}};}});
  for(const f of ['lib/markdown-it.min.js','core.js','notes.js','workflow.js'])vm.runInContext(fs.readFileSync('addon/content/'+f,'utf8'),context,{filename:f});
- return {context,Zotero,files,items,menus,timers,parent,lib,collections,openedNotes,get requests(){return requests;},get saves(){return saves;},get commits(){return commits;},get args(){return args;},async start(){await context.LiteratureFlow.startup();menus[0].menus[0].menus[0].onCommand(null,{items:[parent]});},async configure(){await args.api.configure({role:'executor',baseURL:'http://localhost:9527/v1',model:'test'},'local-test-key');await args.api.resume();},async tick(){await timers.shift().fn();}};
+ return {context,Zotero,Services,logins,files,items,menus,timers,parent,lib,collections,openedNotes,get requests(){return requests;},get saves(){return saves;},get commits(){return commits;},get args(){return args;},async start(){await context.LiteratureFlow.startup();menus[0].menus[0].menus[0].onCommand(null,{items:[parent]});},async configure(){await args.api.configure({role:'executor',baseURL:'http://localhost:9527/v1',model:'test'},'local-test-key');await args.api.resume();},async tick(){await timers.shift().fn();}};
 }
 test('host adapter startup is standby, menus register once, selection is read-only',async()=>{const r=runtime();await r.start();assert.equal(r.menus.length,3);const v=await r.args.api.view(r.args,false);assert.equal(v.role,'reader-standby');assert.equal(r.requests,0);assert.equal(r.saves,0);assert.equal(v.items[0].input.mode,'PDF_TEXT');await r.context.LiteratureFlow.shutdown();});
 test('startup loads a jar contract as a local resource on Zotero 10',async()=>{const r=runtime();let calls=0;r.Zotero.File={getResourceAsync:async url=>{assert(url.endsWith('/content/contracts/legacy.json'));calls++;return JSON.stringify(pack);}};r.Zotero.HTTP.request=async()=>{throw Error('jar URL must not use HTTP');};await r.start();assert.equal(calls,1);assert.equal(r.menus.length,3);});
@@ -30,6 +30,20 @@ test('item and collection context submenus offer direct task choices',async()=>{
  assert.equal(submenu.menus[7].menuType,'separator');
  submenu.menus[4].onCommand(null,{items:[],collection:{id:2}});assert.equal(r.args.initialAction,'fill-l2');assert.deepEqual(plain(r.args.collections),[2]);
  submenu.menus[6].onCommand(null,{items:[],collection:{id:2}});assert.equal(r.args.initialAction,'merge');
+});
+test('Zotero 11 asynchronous login manager reads and replaces stored credentials',async()=>{
+ const r=runtime();let searches=0,removals=0;
+ r.Services.logins.searchLoginsAsync=async query=>{assert.equal(query.origin,'chrome://literature-flow');assert.equal(query.httpRealm,'Literature Flow');searches++;return [...r.logins];};
+ r.Services.logins.removeLoginAsync=async login=>{removals++;r.logins.splice(r.logins.indexOf(login),1);};
+ r.Services.logins.findLogins=()=>{throw Error('legacy findLogins removed');};r.Services.logins.removeLogin=()=>{throw Error('legacy removeLogin removed');};
+ await r.start();await r.configure();await r.args.api.configure({role:'executor',baseURL:'http://localhost:9527/v1',model:'test'},'replacement');
+ assert.equal(r.logins.length,1);assert.equal(r.logins[0].password,'replacement');assert(searches>=2);assert.equal(removals,1);await r.args.api.resume();
+ await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(r.requests,1);assert.equal(r.commits,1);
+});
+test('context menu uses the invoking window and its selected items',async()=>{
+ const r=runtime();await r.start();let args;const second={ZoteroPane:{getSelectedItems:()=>[{id:42}],getSelectedCollection:()=>null},openDialog:(u,n,f,a)=>{args=a;return {close(){}};}};
+ const menu=r.menus.find(m=>m.target==='main/library/item').menus[0].menus[4];menu.onCommand(null,{items:[r.parent],menuElem:{ownerDocument:{defaultView:second}}});
+ assert.deepEqual(plain(args.selection),[1]);assert.equal(args.initialAction,'fill-l1');
 });
 test('right-click L1 reading opens the existing note without inference or writes',async()=>{
  const r=runtime();await r.start();const menu=r.menus.find(m=>m.target==='main/library/item').menus[0].menus[1];
