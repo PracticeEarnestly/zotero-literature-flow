@@ -4,7 +4,41 @@ import { Menus } from "./ui/Menus";
 import { AuthManager } from "./core/AuthManager";
 import { DuplicateManager } from "./ui/DuplicateManager";
 
+// A local observer needs only a stable incident id and freshness. Never export
+// queue contents, browser data, credentials or provider responses.
+class LoginSignal {
+  private tail: Promise<void> = Promise.resolve();
+  private previous: { incident: number; updatedAt: number } | null = null;
+
+  update(required: boolean, paused = false) {
+    const next = this.tail.then(() => this.write(required, paused));
+    this.tail = next.catch(() => {});
+    return next;
+  }
+
+  private async write(required: boolean, paused: boolean) {
+    const file = Services.dirsvc.get("ProfD", Components.interfaces.nsIFile);
+    file.append("literature-flow-v1");
+    file.append("jlss-session.json");
+    const path = file.path;
+    const now = Date.now();
+    if (!this.previous && await IOUtils.exists(path)) {
+      const old = await IOUtils.readJSON(path).catch(() => null);
+      if (old?.version === 1 && Number.isSafeInteger(old.incident) && old.incident >= 0 &&
+          old.incident <= now && Number.isSafeInteger(old.updatedAt)) this.previous = old;
+    }
+    const incident = required || paused ? this.previous?.incident || (required ? now : 0) : 0;
+    const updatedAt = paused ? 0 : now;
+    if (this.previous?.incident === incident && (paused ? !this.previous.updatedAt :
+        this.previous.updatedAt > 0 && (!incident || now - this.previous.updatedAt < 30_000))) return;
+    const event = {version: 1, incident, updatedAt};
+    await IOUtils.writeUTF8(path, JSON.stringify(event), {tmpPath: path + ".tmp"});
+    this.previous = event;
+  }
+}
+
 export class FullTextFlowAddon {
+  private loginSignal = new LoginSignal();
   data = { initialized: false };
   engine = new FlowEngine();
   watcher = new AutoWatcher(this.engine);
@@ -41,6 +75,9 @@ export class FullTextFlowAddon {
       await AuthManager.initialize();
       if (!this.permitted()) return;
       this.engine.enabled = this.permitted;
+      this.engine.reportLogin = required => this.loginSignal.update(required);
+      if (!QueueStore.active().some(e=>e.state==="waiting_auth" || e.state==="waiting_quota"))
+        await this.loginSignal.update(false).catch(() => Zotero.debug("FullTextFlow notice unavailable"));
       this.engine.requestLogin = async () => {
         if (this.permitted() && await AuthManager.hasCredentials() && this.permitted()
             && !Services.wm.getMostRecentWindow("fulltextflow:auth")) {
@@ -57,6 +94,8 @@ export class FullTextFlowAddon {
     onMainWindowUnload: async (win: any) => { this.menus.unregister(win); },
     onShutdown: async () => {
       this.engine.stop();
+      this.engine.reportLogin = null;
+      if (this.data.initialized) await this.loginSignal.update(false,true).catch(() => {});
       this.watcher.stop();
       this.menus.unregisterAll();
       DuplicateManager.close();

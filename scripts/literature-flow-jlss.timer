@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a pending Literature Flow login reminder
+
+[Timer]
+OnStartupSec=30s
+OnUnitActiveSec=30s
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target

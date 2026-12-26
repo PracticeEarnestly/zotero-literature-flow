@@ -35,3 +35,29 @@
 若提示 API 可用但网页状态未确认，请在插件内的聚联页面点击右上角头像，进入个人中心后选择“检测双重登录状态”。验证通过会自动继续等待的任务并关闭窗口。仅在网页成功登录不会开启保存账号密码或辅助登录选项。
 
 后台检查会使用 Zotero 10 主窗口读取同一聚联站点的网页会话。旧凭据失效且网页有更新的凭据时，先用只读的任务列表请求验证，再更新本机登录管理器。若两者均已过期，保留队列等待重新验证。
+
+## 0.10.3 聚联验证与飞书提醒
+
+关闭辅助登录后，插件不会自行打开登录窗口或自动填入账号。遇到需要验证的全文任务时，插件先检查已有会话。确认无法继续登录时保留任务，并在执行端的 Zotero 配置目录写入 `literature-flow-v1/jlss-session.json`。文件只含格式版本、此次失效的时间标识和更新时间。空队列、临时网络错误和单纯额度不足不触发新提醒。
+
+收到提醒后，在 P520 的 Zotero 选择「工具 → Literature Flow · 全文与 PDF → FullTextFlow 聚联登录」。在聚联页面完成手机验证。网页与 API 验证通过后，等待登录的任务自动继续。已提交的任务沿用原任务编号，已取消或已有可用 PDF 的条目跳过提交。仍在等待额度的任务保留原计划。
+
+### 可选的 Hermes 通知
+
+Linux 执行端需已有 Hermes、可用的飞书默认私聊和用户级 systemd。安装 XPI 本身不会配置消息服务。下列命令使用本项目 P520 的 Hermes 安装布局，其他机器按需调整单元文件中的路径和脚本里的设备名称。请将 PROFILE 指向执行端当前 Zotero 配置目录。
+
+```sh
+test -f "$PROFILE/literature-flow-v1/jlss-session.json" || exit 1
+umask 077
+mkdir -p ~/.local/lib/literature-flow-jlss ~/.config/systemd/user
+cp scripts/jlss_feishu.py ~/.local/lib/literature-flow-jlss/
+cp scripts/literature-flow-jlss.service scripts/literature-flow-jlss.timer ~/.config/systemd/user/
+printf 'JLSS_SIGNAL=%s/literature-flow-v1/jlss-session.json\n' "$PROFILE" > ~/.config/literature-flow-jlss.env
+systemctl --user daemon-reload
+systemctl --user enable --now literature-flow-jlss.timer
+systemctl --user list-timers literature-flow-jlss.timer
+```
+
+定时器约每 30 秒查看一次本地状态。只有出现有效的新失效事件时才调用 Hermes。提醒只含固定操作说明。发送成功后按事件去重，状态存放在 `~/.local/state/literature-flow-jlss/delivery.json`。未收到成功回执时按 1、2、4、8、16、30 分钟退避重试，暂停或超过 40 分钟未更新的事件会被忽略。若消息已送达但回执丢失，重试可能导致重复提醒。
+
+运行 `python3 scripts/test_jlss_feishu.py` 只做模拟测试。脚本的 `--test` 参数会向 Hermes 配置的真实飞书私聊发一条测试通知。停用提醒用 `systemctl --user disable --now literature-flow-jlss.timer`。

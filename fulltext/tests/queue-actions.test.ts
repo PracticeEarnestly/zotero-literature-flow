@@ -263,3 +263,29 @@ test("expiry during download only resumes tracking the existing remote task",asy
   await env.engine.tick();
   assert.equal(env.store.find("A",1).state,"pending");assert.deepEqual(env.submitted,[]);
 });
+
+test("notify only on confirmed expiry, clear on cancellation and verification", async () => {
+  const env=setup([entry("A","waiting_auth")]);
+  const signals:boolean[]=[];
+  env.engine.reportLogin=async(required:boolean)=>{signals.push(required);};
+  for (const err of [new Error("timeout"),Object.assign(new env.sandbox.JLSSAuthRequiredError(),{transient:true}),
+                     new env.sandbox.JLSSAuthRequiredError()]) {
+    env.engine.checkAfter=0;
+    env.sandbox.JLSSClient.testConnection=async()=>{throw err;};
+    await env.engine.tick();
+  }
+  assert.deepEqual(signals,[true]);
+  env.engine.cancelEntry("A",1);
+  assert.deepEqual(signals,[true,false]);
+  await env.engine.resumeAuthWaiting();
+  assert.deepEqual(signals,[true,false,false]);
+  assert.deepEqual(env.submitted,[]);
+});
+
+test("an unavailable notifier does not prevent verified task recovery", async()=>{
+  const env=setup([entry("A","waiting_auth")]);
+  env.engine.reportLogin=async()=>{throw Error("disk error");};
+  env.sandbox.JLSSClient.testConnection=async()=>true;
+  await env.engine.tick();
+  assert.deepEqual(env.submitted,["A"]);
+});

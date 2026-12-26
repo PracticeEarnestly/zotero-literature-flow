@@ -81,7 +81,7 @@
   }
 
   async function tryAutofill(manual = false) {
-    if (!manual && autoAttempted) return false;
+    if (!manual && (autoAttempted || !api?.assistLogin?.())) return false;
     const creds = api?.credentials || {};
     if (!creds.username || !creds.password) {
       setStatus("未保存聚联账号。请关闭窗口后在“工具 → Literature Flow · 全文与 PDF → FullTextFlow 聚联账号”中设置，或在本页手动登录。", "warning");
@@ -267,7 +267,7 @@
       if (!captured.token) {
         fullLoginConfirmed = false;
         if (web.state === "expired") {
-          setStatus("聚联网页会话已失效，需要重新登录。正在尝试自动填充；如出现验证码，请手动完成。", "error");
+          setStatus("请在聚联页面重新登录并完成手机验证，验证后将自动继续任务。", "error");
           if (Date.now() - lastAutoFillAt > 3500) await tryAutofill();
         }
         else {

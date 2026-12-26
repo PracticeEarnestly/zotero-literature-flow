@@ -33,6 +33,18 @@ export class FlowEngine {
   private authFailures = 0;
   requestLogin: (() => Promise<void>) | null = null;
   private askedForLogin = false;
+  reportLogin: ((required: boolean) => Promise<void>) | null = null;
+
+  private async signalLogin(required: boolean) {
+    if (!this.reportLogin || !this.enabled()) return;
+    const blocked = QueueStore.active().some(e => e.state === "waiting_auth" || e.state === "waiting_quota");
+    await this.reportLogin(required && blocked).catch(() => Zotero.debug?.("FullTextFlow login notice deferred"));
+  }
+
+  private clearIfIdle() {
+    if (!QueueStore.active().some(e => e.state === "waiting_auth" || e.state === "waiting_quota"))
+      return this.signalLogin(false);
+  }
 
   start() {
     this.stop();
@@ -55,13 +67,15 @@ export class FlowEngine {
   }
 
   private async maintainSession() {
-    if (this.checkingSession || this.authResume || Date.now() < this.checkAfter) return;
+    if (this.checkingSession || this.authResume) return;
+    if (Date.now() < this.checkAfter) return this.clearIfIdle();
     const entries = QueueStore.active();
     const waiting = entries.some(e => e.state === "waiting_auth");
     // Normal polling already exercises the API. Only probe an otherwise idle
     // session while waiting for the next quota window.
     const deferred = entries.some(e => e.state === "waiting_quota" && Date.parse(e.retryAfter || "") > Date.now());
-    if (!waiting && (!deferred || entries.some(e=>["submitted","pending","downloading"].includes(e.state))
+    if (!waiting && !deferred) return this.signalLogin(false);
+    if (!waiting && (entries.some(e=>["submitted","pending","downloading"].includes(e.state))
         || Date.now() - JLSSClient.lastVerified() < 30 * 60_000)) return;
     this.checkingSession = true;
     try {
@@ -70,9 +84,11 @@ export class FlowEngine {
       this.askedForLogin = false;
       this.checkAfter = 0;
       if (waiting && this.enabled()) await this.resumeAuthWaiting();
+      else await this.signalLogin(false);
     } catch (e) {
       // Neither provider outages nor expired sessions should lose queue rows.
       this.checkAfter = Date.now() + Math.min(30, 5 * 2 ** Math.min(this.authFailures++,3)) * 60_000;
+      if (e instanceof JLSSAuthRequiredError && !e.transient) await this.signalLogin(true);
       if (e instanceof JLSSAuthRequiredError && this.enabled() && !this.askedForLogin && this.requestLogin
           && QueueStore.active().some(row=>row.state==="waiting_auth"||row.state==="waiting_quota")
           && !e.transient && Zotero.Prefs.get(`${PREF_PREFIX}.assistLogin`) === true) {
@@ -227,6 +243,7 @@ export class FlowEngine {
             error: e.message
           });
           waitingAuth++;
+          if (!e.transient) await this.signalLogin(true);
         }
         else {
           const message = e instanceof Error ? e.message : String(e);
@@ -399,6 +416,7 @@ export class FlowEngine {
     this.authFailures = 0;
     this.askedForLogin = false;
     this.checkAfter = 0;
+    await this.signalLogin(false);
     const waiting = QueueStore.load().filter(e => e.state === "waiting_auth");
     const list: ItemMetadata[] = [];
     for (const entry of waiting) {
@@ -443,6 +461,7 @@ export class FlowEngine {
           for (const entry of active) {
             QueueStore.patch(entry.itemKey, entry.libraryID, { state: "waiting_auth", resumePoll:true, source: "jlss", error: e.message });
           }
+          if (!e.transient) await this.signalLogin(true);
           return;
         }
         throw e;
@@ -559,6 +578,7 @@ export class FlowEngine {
         catch (e) {
           if (e instanceof JLSSAuthRequiredError) {
             QueueStore.patch(entry.itemKey,entry.libraryID,{state:"waiting_auth",resumePoll:true,source:"jlss",error:e.message});
+            if (!e.transient) await this.signalLogin(true);
             continue;
           }
           const message = e instanceof Error ? e.message : String(e);
@@ -651,12 +671,16 @@ export class FlowEngine {
   }
 
   cancelEntry(itemKey: string, libraryID: number): boolean {
-    return QueueStore.cancel(itemKey, libraryID);
+    const result = QueueStore.cancel(itemKey, libraryID);
+    void this.clearIfIdle();
+    return result;
   }
 
   cancelAllActive(): number {
     this.cancelGeneration++;
-    return QueueStore.cancelAllActive();
+    const result = QueueStore.cancelAllActive();
+    void this.clearIfIdle();
+    return result;
   }
 
   private remoteStatusLabel(status: string): string {

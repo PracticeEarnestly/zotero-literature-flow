@@ -259,7 +259,7 @@ ${option.description}`);
     }
     await AuthManager.setCredentials(String(username.value).trim(), String(password.value));
     await AuthManager.clearToken();
-    Services.prompt.alert(win, PLUGIN_NAME, "聚联账号已安全保存。接下来会打开聚联登录页并尝试自动登录。若出现验证码，请手动完成一次。");
+    Services.prompt.alert(win, PLUGIN_NAME, "聚联账号已保存。请在聚联页面完成验证。仅开启辅助登录后才会自动尝试登录。");
     await AuthWindow.open(win, this.engine);
   }
 

@@ -1,4 +1,4 @@
-import { PLUGIN_NAME } from "../config";
+import { PLUGIN_NAME, PREF_PREFIX } from "../config";
 import { AuthManager } from "../core/AuthManager";
 import { JLSSClient } from "../core/JLSSClient";
 import type { FlowEngine } from "../core/FlowEngine";
@@ -11,6 +11,7 @@ export class AuthWindow {
     const bridge = {
       pluginName: PLUGIN_NAME,
       credentials,
+      assistLogin: () => Zotero.Prefs.get(`${PREF_PREFIX}.assistLogin`) === true,
       verifyToken: async (token: string, save: boolean) => JLSSClient.verifyToken(token,save),
       recoverToken: async () => AuthManager.recoverTokenFromWebStorage(),
       currentToken: async () => AuthManager.token(),

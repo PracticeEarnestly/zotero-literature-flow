@@ -18,12 +18,12 @@ function setup(text:string,opts:any={}){
     messageManager:{addMessageListener:(_:string,fn:any)=>callback=fn,removeMessageListener:()=>{},
       loadFrameScript:(url:string)=>vm.runInNewContext(decodeURIComponent(url.slice(url.indexOf(",")+1)),{
         content:page,sendAsyncMessage:(_:string,data:any)=>callback({data})})}};
-  const api={verifyToken:async(_:string,save:boolean)=>{calls.push(save?"verify/save":"verify");if(opts.reject)throw Error("expired");},
+  const api={assistLogin:()=>opts.assist===true,get credentials(){calls.push("read credentials");return {};},verifyToken:async(_:string,save:boolean)=>{calls.push(save?"verify/save":"verify");if(opts.reject)throw Error("expired");},
     resume:async()=>calls.push("resume")};
   const env:any={window:{arguments:[{wrappedJSObject:api}],addEventListener:()=>{}},
     document:{getElementById:(id:string)=>id==="status"?status:browser},setTimeout:()=>0};
-  vm.runInNewContext(script.replace("  function load() {","  globalThis.check = probeLoginState; function load() {"),env);
-  return {calls,check:env.check,status};
+  vm.runInNewContext(script.replace("  function load() {","  globalThis.fill = tryAutofill; globalThis.check = probeLoginState; function load() {"),env);
+  return {calls,check:env.check,fill:env.fill,status};
 }
 for(const framed of [false,true]){
   test("JLSS profile and spaced logout pass both probes, frame="+framed,async()=>{
@@ -44,3 +44,14 @@ for(const framed of [false,true]){
     }
   });
 }
+
+test("disabled login assistance leaves automatic credential entry off",async()=>{
+  const e=setup("请先登录");
+  await e.fill();
+  assert.deepEqual(e.calls,[]);
+  await e.fill(true);
+  assert.deepEqual(e.calls,["read credentials"]);
+  const enabled=setup("请先登录",{assist:true});
+  await enabled.fill();
+  assert.deepEqual(enabled.calls,["read credentials"]);
+});
