@@ -10,6 +10,8 @@ with zipfile.ZipFile(p) as z:
     assert m['applications']['zotero']['id']=='literatureflow@zotero.local'
     assert m['applications']['zotero']['update_url'].endswith('/updates.json')
     ET.fromstring(z.read('content/panel.xhtml'))
+    for asset in ('panel.css','panel.js','dashboard.js'):
+        assert f'{asset}?v={v}'.encode() in z.read('content/panel.xhtml')
     assert z.read('FullTextFlow-LICENSE')==(root/'fulltext/LICENSE').read_bytes()
     assert z.read('content/fulltext/module.js')
     assert [n for n in z.namelist() if n.endswith('manifest.json')]==['manifest.json']

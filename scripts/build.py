@@ -11,6 +11,11 @@ target=out/f'zotero-literature-flow-{version}.xpi'
 files=[p for p in (ROOT/'addon').rglob('*') if p.is_file() and not any(x in p.parts for x in ['vendor','icons','defaults'])]
 entries={str(p.relative_to(ROOT/'addon')):p.read_bytes() for p in files}
 compile_fulltext(ROOT,entries)
+# Zotero can retain chrome stylesheet and script URLs across a live upgrade.
+for name in list(entries):
+    if name.endswith('.xhtml'):
+        entries[name]=entries[name].replace(b'.css"',f'.css?v={version}"'.encode()).replace(
+            b'.js"',f'.js?v={version}"'.encode())
 entries['LICENSE']=(ROOT/'LICENSE').read_bytes()
 entries['NOTICE.md']=(ROOT/'NOTICE.md').read_bytes()
 with zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as z:

@@ -2,23 +2,27 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Literature Flow</title><meta charset="utf-8"/><link rel="stylesheet" href="panel.css"/></head>
 <body>
-<header><span class="eyebrow">LITERATURE FLOW · 0.12.1 PREVIEW</span><h1>文献工作流</h1><p>按评分自动补齐 L1–L3，进度与操作集中在任务表。</p></header>
+<header><h1>Literature Flow <span class="eyebrow">0.12.2</span></h1>
+<nav aria-label="工作流导航"><button id="jumpCenter">任务中心</button><button id="jumpFiles">全文与 PDF</button><button id="jumpAuto">自动处理</button><button id="jumpItems">所选文献</button></nav></header>
 <main>
 <section id="diagnosis" hidden="hidden"><h2>工作流诊断</h2><div id="diagnosticRows"></div>
 <div class="buttons"><button id="recheckPaper">重新检查</button><button id="restorePDF">从 Zotero 同步恢复附件</button></div></section>
 <section id="dashboard" hidden="hidden">
-<div class="queue-heading"><div><h2>统一任务中心</h2><p class="hint" id="health" role="status"></p></div><button id="reloadBoard">刷新状态</button></div>
+<div class="queue-heading"><div><h2>统一任务中心</h2><p class="hint" id="health" role="status"></p></div><button class="queue-refresh" id="reloadBoard">刷新状态</button></div>
+<details id="boardInfo"><summary>同步、聚联与模型详情</summary><p class="hint" id="boardServices"></p><p id="boardAlerts" class="hint"></p></details>
+<div id="boardTools">
 <div class="buttons" id="boardStages" role="group" aria-label="操作阶段"></div>
 <div class="buttons" id="boardFilters" aria-label="文献状态"></div>
 <div class="buttons"><input type="search" id="boardQuery" aria-label="搜索文献或原因" placeholder="搜标题、条目 key 或原因"/>
 <button id="boardSelection">仅当前选择</button><button id="boardReset">重置筛选</button><button id="retryAll">重试筛选内全部失败</button><button id="archiveAll">归档筛选内已结束</button></div>
-<div class="buttons">
+</div><div class="buttons" id="boardBulk">
 <label class="inline"><input type="checkbox" id="boardCheck"/> 全选筛选结果</label><span id="boardCount" class="hint"></span>
 <button id="boardRetry" class="primary">重试失败</button><button id="boardCancel">取消进行中</button>
 <button id="boardRefresh">复查等待项</button><button id="boardArchive">归档记录</button><button id="boardRestore" hidden="hidden">恢复显示</button>
 </div>
 <p class="hint" id="boardHint">按篇选择，仅操作筛选内的阶段。点标题定位，点已完成的阅读阶段打开笔记。归档保留全部原始记录。</p>
-<div class="tablewrap" id="boardScroll"><table id="boardTable"><thead><tr><th>选择</th><th>文献及原因</th><th>PDF</th><th>L1</th><th>L2</th><th>L3</th><th>操作</th></tr></thead><tbody id="boardRows"></tbody></table></div>
+<div id="boardEmpty" hidden="hidden"></div><div class="tablewrap" id="boardScroll"><table id="boardTable"><thead><tr><th>选择</th><th>文献及原因</th><th>PDF</th><th>L1</th><th>L2</th><th>L3</th><th>操作</th></tr></thead><tbody id="boardRows"></tbody></table></div>
+<div id="boardPages" class="buttons" hidden="hidden"><button id="boardPrev">上一页</button><span id="boardPage"></span><button id="boardNext">下一页</button></div>
 <div id="boardInspector" hidden="hidden"><button id="boardClose">收起历史</button><pre class="problem-details" id="boardHistory"></pre></div>
 </section>
 <section id="automationSection" aria-labelledby="automationHeading">
@@ -27,6 +31,14 @@
 <div id="pipelineOptions">
 <label class="inline"><input id="autoFetch" type="checkbox"/> 新文献缺主文时自动找全文</label>
 <label class="inline"><input id="resumePDF" type="checkbox"/> 主文补齐后自动继续阅读</label>
+<details><summary>飞书提醒（需执行端已配置 Hermes）</summary>
+<p class="hint">原有聚联登录提醒保持不变。以下附加提醒默认关闭，只发送固定提示和统计数字。每天同类最多一次。</p>
+<label class="inline"><input type="checkbox" id="alertQuota"/> 额度用尽时提醒</label>
+<label class="inline"><input type="checkbox" id="alertModel"/> 模型持续异常 15 分钟</label>
+<label class="inline"><input type="checkbox" id="alertOffline"/> 执行端超过 30 分钟未更新</label>
+<label class="inline"><input type="checkbox" id="alertDelayed"/> 任务超过 24 小时未变化</label>
+<label class="inline"><input type="checkbox" id="alertDaily"/> 每晚 20 点汇总当日任务</label>
+</details>
 <p class="hint">自动找全文仅处理开启后首次发现的个人库文献。等待 2 分钟让附件同步。聚联可能消耗额度。</p>
 </div>
 <label class="inline"><input id="reviveCancelledOnPDF" type="checkbox"/> 允许自动恢复已取消任务（新增 PDF 或评分变化）</label><p class="hint">关闭后，新增 PDF、评分变化和自动排除规则变化不会恢复你取消的任务；你仍可手动重新提交。此设置在 P520 执行端生效。</p>
@@ -93,7 +105,7 @@
 <colgroup><col class="select-col"/><col class="paper-col"/><col class="stage-col"/><col class="stage-col"/><col class="stage-col"/><col class="action-col"/></colgroup>
 <thead><tr><th scope="col" class="select-heading">选择</th><th scope="col">文献</th><th scope="col">L1 概览</th><th scope="col">L2 证据卡</th><th scope="col">L3 深读</th><th scope="col">操作</th></tr></thead><tbody id="tasks"></tbody></table></div>
 </section>
-</details><section><h2>当前选择</h2><label class="inline"><input id="recursive" type="checkbox"/> 包含子分类</label>
+</details><section id="itemSection"><h2>当前选择</h2><label class="inline"><input id="recursive" type="checkbox"/> 包含子分类</label>
 <div class="buttons"><button id="refresh">检查缺失 / 刷新预览</button><select id="level"><option value="0">按评分</option><option value="1">L1</option><option value="2">L2</option><option value="3">L3</option></select><button id="fill">补齐缺失</button><button id="repair">仅修复标签</button><button id="retry">重试失败任务</button><button id="cancel">取消所选文献的任务</button></div>
 <div class="buttons"><button id="regenerate">重新生成指定级别…</button><button id="protect">创建旧 Note 保护副本…</button><button id="report">导出只读报告</button><button id="consolidate">整合并清理分散笔记…</button><button id="exportMarkdown">导出综合笔记 Markdown</button></div>
 <p id="summary" class="hint"></p><p class="hint">阅读／待机设备右键选择补齐任务时，请求及状态通过 Zotero 同步，可能延迟；本机不运行模型。</p><div class="tablewrap"><table><thead><tr><th>文献</th><th>评分</th><th>L1 / L2 / L3</th><th>自动规则</th><th>输入</th></tr></thead><tbody id="items"></tbody></table></div>

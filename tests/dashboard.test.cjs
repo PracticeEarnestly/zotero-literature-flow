@@ -34,6 +34,16 @@ test('stage and status filters only send matching targets, archived failures can
   choose('boardStages','L1');choose('boardFilters','失败');check();await $('boardCancel').click();
   assert.deepEqual(calls[2],['cancel','token4']);
 });
+test('page navigation preserves all selected results and stale revisions clear only changed papers',async()=>{
+ const {$,check,value}=await board();
+ for(let i=0;i<102;i++)value.rows.push({key:'K'+i,stage:'PDF',state:'failed',title:'test',token:'k'+i,available:true});
+ await $('reloadBoard').click();assert.equal($('boardRows').children.length,50);
+ check();$('boardNext').click();$('boardNext').click();assert.equal($('boardRows').children.length,4);
+ assert($('boardCount').textContent.includes('104 / 104'));
+ value.rows.at(-1).token='changed';await $('reloadBoard').click();
+ assert($('boardCount').textContent.includes('103 / 104'));
+ $('boardPrev').click();assert.equal($('boardRows').children.length,50);
+});
 test('a changed paper loses selection and offline mode blocks actions',async()=>{
  const {$,check,value,calls,api}=await board();check();
  value.rows[0].token='changed';await $('reloadBoard').click();

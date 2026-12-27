@@ -71,6 +71,69 @@ def check(signal, directory, deliver, now):
         return "sent"
 
 
+def check_extras(heartbeat, directory, deliver, now):
+    """Opt-in local aggregate notifications. Never interpolate document or user text."""
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (directory / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        beat = read(heartbeat)
+        data = beat.get("alerts")
+        path = directory / "summary-delivery.json"
+        if not isinstance(data, dict) or data.get("paused") is not False:
+            if path.exists():
+                saved = read(path)
+                if saved.pop("modelSince", None) is not None:
+                    save(path, saved)
+            return "idle"
+        stamp, active = beat.get("at"), data.get("active")
+        if type(stamp) is not int or not 0 < stamp <= now or not isinstance(active, list):
+            return "idle"
+        saved = read(path)
+        before = dict(saved)
+        local = time.localtime(now / 1000)
+        today = time.strftime("%Y-%m-%d", local)
+        def count(key):
+            n = data.get(key)
+            return n if type(n) is int and 0 <= n <= 1000000 else 0
+
+        messages = {}
+        age = now - stamp
+        if age >= 30 * 60_000:
+            messages["alertOffline"] = "执行端已超过 30 分钟未更新，请检查 Zotero 是否运行。"
+        if age < 60_000:
+            if count("quota"):
+                messages["alertQuota"] = f"有 {count('quota')} 篇等待聚联额度。任务已保留，请勿重复提交。"
+            if count("delayed"):
+                messages["alertDelayed"] = f"有 {count('delayed')} 篇文献超过 24 小时未变化，请查看统一任务中心。"
+            if data.get("model") is True and "alertModel" in active:
+                if now - saved.setdefault("modelSince", now) >= 15 * 60_000:
+                    messages["alertModel"] = "模型服务持续异常，请检查连接。原有阅读任务已保留。"
+            else:
+                saved.pop("modelSince", None)
+            if local.tm_hour == 20:
+                messages["alertDaily"] = (f"今日未归档的任务中，{count('done')} 篇有阶段完成，"
+                                           f"{count('failed')} 篇有失败，{count('quota')} 篇等待额度。")
+        else:
+            saved.pop("modelSince", None)
+        pending = [name for name in messages if name in active and saved.get(name) != today]
+        if before != saved:
+            save(path, saved)
+        if not pending or now < saved.get("next", 0):
+            return "idle"
+        latest = read(heartbeat)
+        if latest.get("account") != beat.get("account") or latest.get("alerts") != data or (
+                age >= 30 * 60_000 and latest.get("at") != stamp):
+            return "resolved"
+        saved["next"] = now + 5 * 60_000
+        save(path, saved)
+        if not deliver("【P520 · Literature Flow】" + " ".join(messages[name] for name in pending)):
+            return "failed"
+        saved.update({name: today for name in pending})
+        saved.pop("next", None)
+        save(path, saved)
+        return "sent"
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
@@ -85,6 +148,11 @@ def main():
     else:
         outcome = check(args.signal, args.state, lambda msg: send(args.hermes, msg),
                         time.time_ns() // 1_000_000)
+        if outcome not in ("sent", "failed"):
+            extra = check_extras(args.signal.with_name("heartbeat.json"), args.state,
+                                 lambda msg: send(args.hermes, msg), time.time_ns() // 1_000_000)
+            if extra in ("sent", "failed"):
+                outcome = extra
     if outcome in ("sent", "test accepted", "failed"):
         print("Hermes Feishu:", outcome)
     return int(outcome == "failed")

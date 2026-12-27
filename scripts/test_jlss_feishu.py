@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from jlss_feishu import check, REMINDER, send
+from jlss_feishu import check, check_extras, REMINDER, send
 
 
 class DeliveryTest(unittest.TestCase):
@@ -51,6 +51,44 @@ class DeliveryTest(unittest.TestCase):
         self.now += 60_000
         self.assertEqual(self.run_check(), "sent")
         self.assertEqual(self.run_check(), "duplicate")
+
+    def extras(self, active, age=0, **fields):
+        self.signal.write_text(json.dumps(dict(at=self.now-age, account="user:5",
+            alerts=dict(active=active, paused=False, **fields))))
+        return check_extras(self.signal, self.root / "local", self.deliver, self.now)
+
+    def test_opt_in_redaction_daily_limit(self):
+        self.assertEqual(self.extras([], quota=5), "idle")
+        options = ["alertQuota", "alertDelayed"]
+        self.assertEqual(self.extras(options, quota=5, delayed=1, title="sensitive"), "sent")
+        self.assertNotIn("sensitive", self.deliver.call_args.args[0])
+        self.assertEqual(self.extras(options, quota=6, delayed=2), "idle")
+        self.now += 86400000
+        self.assertEqual(self.extras(options, quota="private", delayed=2), "sent")
+        self.assertNotIn("private", self.deliver.call_args.args[0])
+
+    def test_sustained_service_issue_offline_and_recovery(self):
+        self.assertEqual(self.extras(["alertModel"], model=True), "idle")
+        self.now += 10*60_000
+        self.assertEqual(self.extras(["alertModel"], model=True), "idle")
+        self.assertEqual(self.extras(["alertModel"], model=False), "idle")
+        self.now += 6*60_000
+        self.assertEqual(self.extras(["alertModel"], model=True), "idle")
+        self.now += 15*60_000
+        self.assertEqual(self.extras(["alertModel"], model=True), "sent")
+        self.assertEqual(self.extras(["alertOffline"], age=31*60_000), "sent")
+        self.assertEqual(self.extras(["alertOffline"], age=32*60_000), "idle")
+
+    def test_evening_summary_opt_in_and_paused(self):
+        import time
+        self.now = int(time.mktime((2026, 12, 27, 20, 5, 0, 0, 0, -1))*1000)
+        self.assertEqual(self.extras(["alertDaily"], done=4, failed=1, quota=2), "sent")
+        self.assertEqual(self.extras(["alertDaily"], done=5), "idle")
+        self.now += 3600000
+        self.assertEqual(self.extras(["alertDaily"], done=5), "idle")
+        self.signal.write_text(json.dumps(dict(at=self.now,alerts=dict(active=["alertQuota"],paused=True,quota=3))))
+        self.assertEqual(check_extras(self.signal,self.root/"local",self.deliver,self.now),"idle")
+        self.deliver.assert_called_once()
 
     @patch("jlss_feishu.subprocess.run")
     def test_hermes_receipt(self, run):

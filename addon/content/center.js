@@ -57,7 +57,8 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
     }
     const recent=rows.flatMap(r=>r.calls||[]).sort((a,b)=>b.at-a.at)[0];
     const status=module?.permitted?.()?module.status():{};
-    return {v:1,at:Date.now(),batchLimit:module?.batchLimit?.()||50,account:identity,paused:s.paused,auto:s.auto,sync:syncTime(),rows,
+    return {v:1,at:Date.now(),autoFetch:!!s.fetchFrom,resumePDF:s.resumePDF!==false,
+      audit:s.lastAudit?{at:s.lastAudit.at,gaps:s.lastAudit.gaps,repaired:s.lastAudit.repaired,review:s.lastAudit.review}:null,batchLimit:module?.batchLimit?.()||50,account:identity,paused:s.paused,auto:s.auto,sync:syncTime(),rows,
       strategy:status.strategy,auth:status.auth,verifiedAt:status.verifiedAt,quota:status.quota,
       model:recent?{at:recent.at,result:recent.result}:null,until:s.service?.until||0};
   }
@@ -109,6 +110,24 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
       return count;
     }finally{busy=false;}
   }
+  function metrics(snapshot){
+    const prefs=engine.state.alerts||{};
+    const active=['alertQuota','alertModel','alertOffline','alertDelayed','alertDaily'].filter(k=>prefs[k]===true);
+    if(!active.length)return;
+    const {rows,at}=snapshot,today=new Date(at).setHours(0,0,0,0);
+    const delayed=new Set(),done=new Set(),failed=new Set();
+    for(const r of rows){
+      const stamp=Number(r.history?.at(-1)?.at);
+      if(!stamp||stamp>at||r.archived)continue;
+      if(stamp>=today){
+        if(['done','completed'].includes(r.state)&&r.history.length>1)done.add(r.key);
+        if(r.state==='failed')failed.add(r.key);
+      }
+      if(!finished(r.state)&&!['waiting_quota','waiting_auth','review'].includes(r.state)&&at-stamp>=86400000)delayed.add(r.key);
+    }
+    return {active,paused:snapshot.paused,quota:snapshot.quota||0,model:snapshot.until>at,
+      delayed:delayed.size,done:done.size,failed:failed.size};
+  }
   let publishing=Promise.resolve(),claiming=false;
   function publish(){
     const work=publishing.then(async()=>{
@@ -120,7 +139,7 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
         await IOUtils.writeUTF8(file('center.json'),JSON.stringify({...snapshot,revision:next}),{tmpPath:file('center.tmp')});
         lastSnapshot=compressed;revision=next;
       }
-      if(current())await IOUtils.writeUTF8(file('heartbeat.json'),JSON.stringify({account:snapshot.account,at,busy,revision}),{tmpPath:file('heartbeat.tmp')});
+      if(current())await IOUtils.writeUTF8(file('heartbeat.json'),JSON.stringify({account:snapshot.account,at,busy,revision,alerts:metrics(snapshot)}),{tmpPath:file('heartbeat.tmp')});
     });
     publishing=work.catch(()=>{});
     return work;
@@ -182,6 +201,7 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
   }
   return {
     pairedReader:()=>mode==='read',
+    publishing:()=>mode==='publish',
     async start(peer){
       if(!peer)return;
       mode=peer.mode;

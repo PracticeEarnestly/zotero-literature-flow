@@ -677,7 +677,9 @@ var LiteratureFlow = (() => {
     // Zotero 9 provides one selected collection; Zotero 10 multi-select can pass collections.
     const collections=target==='main/library/collection'?contextCollections(context):[];
     const args={api,selection:raw.map(i=>typeof i==='number'?i:i.id),collections:target==='main/library/collection'?collections.map(c=>typeof c==='number'?c:c.id):[],initialAction};
+    for(const panel of panels)if(panel.closed)panels.delete(panel);
     const win=main.openDialog('chrome://zotero-literature-flow/content/panel.xhtml','','chrome,dialog=no,modal=no,centerscreen,resizable,width=1000,height=800',args);panels.add(win);
+    win.addEventListener?.('unload',()=>panels.delete(win),{once:true});
   }
   async function selected(args,recursive){
     const raw=[...args.selection];
@@ -817,7 +819,7 @@ var LiteratureFlow = (() => {
         tasks.push({...Object.fromEntries(['id','scope','parent','stage','status','reason','mode','revision','attempts','archived','calls','nextAt'].map(k=>[k,t[k]])),canRevalidate:(t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed')&&!!t.response,title:(typeof p?.getField==='function'&&p.getField('title'))||t.parent});
       }
       const fulltext=isReader()&&moduleLink?.module?.available()?{reader:true,message:'阅读端 · 找全文请求通过 Zotero 同步交给 P520。'}:moduleLink?.module?.permitted()?moduleLink.module.status():{message:moduleLink?.message||'全文模块未启用'};
-      return {pairedReader:center.pairedReader(),fulltext,autoFetch:!!engine.state.fetchFrom,resumePDF:engine.state.resumePDF!==false,role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,baselineCount:Object.keys(engine.state.baseline).length,lastAudit:engine.state.lastAudit,service:engine.state.service,connectionReady:!!config.baseURL.trim()&&!!config.model.trim(),contract:pack.id,reviveCancelledOnPDF:engine.state.reviveCancelledOnPDF!==false,tasks};
+      return {publishing:center.publishing(),alerts:{...engine.state.alerts},pairedReader:center.pairedReader(),fulltext,autoFetch:!!engine.state.fetchFrom,resumePDF:engine.state.resumePDF!==false,role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,baselineCount:Object.keys(engine.state.baseline).length,lastAudit:engine.state.lastAudit,service:engine.state.service,connectionReady:!!config.baseURL.trim()&&!!config.model.trim(),contract:pack.id,reviveCancelledOnPDF:engine.state.reviveCancelledOnPDF!==false,tasks};
     },
     async consolidate(args,recursive,options={}){
       if(engine.state.role!=='executor')throw new Error('请在执行设备上整合笔记');
@@ -868,6 +870,11 @@ var LiteratureFlow = (() => {
         catch(e){result.source={error:/^(waiting|review)-[a-zA-Z0-9-]+$/.test(e.message||'')?e.message:'无法读取当前来源'};}
       }
       return result;
+    },
+    async alertOption(name,enabled){
+      if(engine.state.role!=='executor'||!center.publishing()||!['alertQuota','alertModel','alertOffline','alertDelayed','alertDaily'].includes(name)||typeof enabled!=='boolean')
+        throw Error('请检查执行端提醒配置');
+      await engine.controls({alerts:{...engine.state.alerts,[name]:enabled}});
     },
     async pipelineOption(name,enabled){
       if(engine.state.role!=='executor'||!['resumePDF','autoFetch'].includes(name)||typeof enabled!=='boolean')throw Error('请在执行端设置');

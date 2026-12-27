@@ -29,6 +29,13 @@ function inputLabel(input){
   else if(coverage==='user-confirmed')parts.push('已人工确认完整');
   return parts.join(' · ');
 }
+for(const [id,to] of Object.entries({jumpCenter:'dashboard',jumpAuto:'automationSection',jumpFiles:'fulltextHeading',jumpItems:'itemSection'})){
+  $(id).addEventListener('click',()=>{
+    const target=to==='dashboard'&&$(to).hidden?$('localDetails'):$(to);
+    if(target.id==='localDetails')target.open=true;
+    target.scrollIntoView({block:'start'});
+  });
+}
 function message(text){$('message').textContent=text;}
 function exclusionLabel(value){
   if(!value)return '允许自动处理';
@@ -127,6 +134,15 @@ $('fillGaps').addEventListener('click',async()=>{
   try{const n=await api.fillAudit(rows);await refreshQueue();await checkGaps();$('auditSummary').textContent='已新增 '+n+' 个任务。'+$('auditSummary').textContent;}
   catch(e){$('auditSummary').textContent=e.message;}
 });
+const extraAlerts=['alertQuota','alertModel','alertOffline','alertDelayed','alertDaily'];
+for(const id of extraAlerts)$(id).onchange=async()=>{
+  const enabled=$(id).checked;
+  try{
+    if(enabled&&!confirm('通过 Hermes 向默认飞书私聊发送此类提醒？仅包含状态与数量，每日最多一次。'))return;
+    await api.alertOption(id,enabled);
+    message(enabled?'已开启该类飞书提醒。':'已关闭该类飞书提醒。');
+  }catch(e){message(e.message);}finally{await refreshQueue();}
+};
 for(const id of ['autoFetch','resumePDF'])$(id).onchange=async()=>{
   const enabled=$(id).checked;
   try{
@@ -306,6 +322,7 @@ function renderAutomation(){
   const q=queueState,active=q.role==='executor'&&q.auto&&!q.paused;
   $('pipelineOptions').hidden=q.role!=='executor';
   for(const id of ['autoFetch','resumePDF'])$(id).checked=q[id];
+  for(const id of extraAlerts){$(id).checked=!!q.alerts?.[id];$(id).disabled=!q.publishing;}
   $('auditSection').hidden=q.role!=='executor';
   if(!$('auditReport').hidden)$('fillGaps').disabled=!auditRows.length||!q.auto||q.paused||$('checkGaps').disabled;
   $('auditHint').textContent='检查近 30 天首次发现的文献，历史记录只核对。'+(q.lastAudit?' 上次自动检查 '+new Date(q.lastAudit.at).toLocaleString()+' · 发现缺项 '+q.lastAudit.gaps+' 篇，自动补建 '+(q.lastAudit.repaired||0)+' 项 · 需核对 '+q.lastAudit.review+' 篇':' 定期检查新文献，保护历史记录。');

@@ -17,9 +17,24 @@
     a==='refresh'&&r.available&&r.state==='waiting'&&/^waiting-/.test(r.reason));
   const label=r=>states[r.state]||r.state;
   const reason=r=>r.hold?'已关闭自动继续，可手动复查':r.fetchProblem?'自动获取未确认，请检查全文记录':({'native-missing':'Zotero 未找到全文','jlss-failed':'聚联获取失败，详见全文记录','pdf-download':'下载异常，请核对附件'})[r.reason]||reasonLabels[r.reason]||states[r.reason]||r.reason||'';
-  const time=at=>at?new Date(at).toLocaleString():'暂无记录';
+  const time=at=>at?new Date(at).toLocaleString('zh-CN',{hour12:false}):'暂无记录';
+  const pageSize=50;
+  let page=0;
+  const when=at=>at?new Date(at).toLocaleTimeString('zh-CN',{hour12:false}):'暂无记录';
+  function alerts(d){
+    const list=[];
+    if(d.paused)list.push('已暂停，请在执行端继续');
+    if(d.auth)list.push(d.auth+' 篇等待登录，请在 P520 完成聚联手机验证');
+    if(d.quota)list.push(d.quota+' 篇等待额度，保留至计划重试时间');
+    if(d.until>Date.now())list.push('模型请求暂缓至 '+time(d.until));
+    const delayed=new Set(d.rows.filter(r=>!r.archived&&!ended(r)&&!problem(r)&&
+      !['waiting_quota','waiting_auth'].includes(r.state)&&r.history?.length&&
+      Date.now()-Number(r.history.at(-1).at)>86400000).map(r=>r.key));
+    if(delayed.size)list.push(delayed.size+' 篇超过 24 小时未变化，可查看历史');
+    return list;
+  }
   const add=(el,tag,text)=>{const node=make(tag);node.textContent=text;el.appendChild(node);return node;};
-  let data,loading=false,working=false,filter='active',selectedOnly=initialAction==='check',offline=true,visible=[],signature='';
+  let data,refreshAgain=false,loading=false,working=false,filter='active',selectedOnly=initialAction==='check',offline=true,visible=[],signature='';
   const selectedKeys=new Map();
   const stale=()=>offline||!data||data.busy||Math.abs(Date.now()-data.at)>30000;
   const revision=p=>p.rows.map(r=>r.token).join('/');
@@ -69,14 +84,14 @@
     for(const id of ['all',...stages]){
       const button=add($('boardStages'),'button',id==='all'?'全部阶段':id);
       button.setAttribute('aria-pressed',String(stageFilter===id));
-      button.onclick=()=>{stageFilter=id;selectedKeys.clear();render();};
+      button.onclick=()=>{page=0;stageFilter=id;selectedKeys.clear();render();};
     }
     $('boardFilters').replaceChildren();
     const show=(p,id)=>p.rows.some(r=>matches(r,id))&&(id!=='finished'||!p.rows.some(r=>matches(r,'active')));
     for(const [id,name] of Object.entries(filters)){
       const n=papers.filter(p=>show(p,id)).length;
       const button=add($('boardFilters'),'button',name+' '+n);
-      button.setAttribute('aria-pressed',String(filter===id));button.onclick=()=>{filter=id;selectedKeys.clear();render();};
+      button.setAttribute('aria-pressed',String(filter===id));button.onclick=()=>{page=0;filter=id;selectedKeys.clear();render();};
     }
     $('boardSelection').disabled=!keys.size&&!selectedOnly;
     $('boardSelection').setAttribute('aria-pressed',String(selectedOnly));
@@ -85,7 +100,12 @@
     const fragment=document.createDocumentFragment();
     const versions=new Map(visible.map(p=>[p.key,revision(p)]));
     for(const [key,rev] of selectedKeys)if(versions.get(key)!==rev)selectedKeys.delete(key);
-    for(const p of visible){
+    const pages=Math.max(1,Math.ceil(visible.length/pageSize));page=Math.max(0,Math.min(page,pages-1));
+    $('boardPages').hidden=pages<2;
+    $('boardPage').textContent='第 '+(page+1)+' / '+pages+' 页 · 共 '+visible.length+' 篇';
+    $('boardPrev').disabled=!page;$('boardNext').disabled=page+1>=pages;
+    $('boardHint').textContent=(pages>1?'全选覆盖所有筛选页。':'')+'仅操作筛选内的阶段。点击标题定位，点击已完成的级别打开笔记。';
+    for(const p of visible.slice(page*pageSize,(page+1)*pageSize)){
       const tr=make('tr'),check=make('input');check.type='checkbox';check.setAttribute('aria-label','选择 '+p.title);
       check.checked=selectedKeys.has(p.key);
       tr.classList.toggle('task-selected',check.checked);
@@ -93,9 +113,9 @@
       check.onchange=()=>{tr.classList.toggle('task-selected',check.checked);if(check.checked)selectedKeys.set(p.key,revision(p));else selectedKeys.delete(p.key);buttons();};
       add(tr,'td','').appendChild(check);
       const cell=add(tr,'td',''),title=add(cell,'button',p.title);title.className='boardTitle';
-      title.title='定位 '+p.key;title.onclick=()=>api.locatePaper(p.key).catch(e=>message(e.message));
+      title.disabled=p.rows.every(r=>!r.available);title.title=title.disabled?'执行端原条目不可用':'定位 '+p.key;title.onclick=()=>api.locatePaper(p.key).catch(e=>message(e.message));
       const issues=[...new Set(p.rows.filter(r=>!r.archived&&!ended(r)&&r.reason!==r.state).map(reason).filter(Boolean))];
-      add(cell,'div',[p.key,...issues].join(' · ')).className='hint';
+      add(cell,'div',[p.key,...(title.disabled?['原条目不可用 · 仅保留历史']:[]),...issues].join(' · ')).className='hint';
       for(const stage of stages){
         const rows=p.rows.filter(r=>r.stage===stage);
         const row=rows.find(r=>matches(r,filter)&&!ended(r))||rows.find(r=>matches(r,filter))||rows.find(r=>!r.archived)||rows.at(-1);
@@ -105,7 +125,7 @@
           td.classList.toggle('boardMuted',!matches(row,filter));
           td.title=reason(row);
           if(problem(row)&&matches(row,filter))td.classList.add('boardProblem');
-          if(row.state==='completed'&&stage!=='PDF'){
+          if(row.available&&row.state==='completed'&&stage!=='PDF'){
             const label=td.textContent;td.textContent='';
             const note=add(td,'button',label);
             note.className='noteLink';note.title='在本机打开 '+stage+' 笔记';
@@ -116,11 +136,16 @@
       add(add(tr,'td',''),'button','历史').onclick=()=>history(p);
       fragment.appendChild(tr);
     }
-    if(!visible.length)add(add(fragment,'tr',''),'td','当前筛选没有任务。可切换到「全部」或检查同步状态。').colSpan=7;
+    const empty=!visible.length;
+    for(const id of ['boardScroll','boardBulk','boardHint'])$(id).hidden=empty;
+    $('boardEmpty').hidden=!empty;
+    if(empty)$('boardEmpty').textContent=selectedOnly?'所选文献暂无符合条件的任务，请检查同步或筛选范围。':
+      !query&&filter==='active'&&stageFilter==='all'?'当前没有未结束的任务。选择「全部」查看历史记录。':'没有符合条件的任务，请调整阶段或状态筛选。';
     body.replaceChildren(fragment);scroller.scrollTop=y;buttons();
   }
   async function update(){
-    if(loading||working)return;
+    if(working)return;
+    if(loading){refreshAgain=true;return;}
     loading=true;
     try{
       const value=await api.dashboard();
@@ -131,10 +156,15 @@
       data=value;offline=false;
       const model=data.until>Date.now()?'暂缓至 '+time(data.until):data.model?
         (data.model.result==='received'?'上次成功':data.model.result||'请求中')+' '+time(data.model.at):'暂无调用';
-      $('health').textContent=[data.remote?(data.busy?'P520 正在处理操作':stale()?'P520 状态过期':'P520 在线'):'本机执行端',data.paused?'已暂停':'运行中',data.auto?'自动化开启':'自动化关闭','更新 '+time(data.at),
-        '执行端同步 '+time(data.sync),data.remote?'本机同步 '+time(data.localSync):'',
+      const warnings=alerts(data);
+      $('health').textContent=[data.remote?(data.busy?'P520 正在处理操作':stale()?'P520 状态过期':'P520 在线'):'本机执行端',data.paused?'已暂停':'运行中',data.auto?'自动化开启':'自动化关闭','更新 '+when(data.at),warnings.length?'待关注 '+warnings.length+' 类':''].filter(Boolean).join(' · ');
+      $('boardServices').textContent=['执行端同步 '+time(data.sync),data.remote?'本机同步 '+time(data.localSync):'',
         data.strategy||'全文模块暂停',data.quota?'等待额度 '+data.quota+' 篇':'',data.auth?'等待聚联登录':data.verifiedAt?'聚联上次验证 '+time(data.verifiedAt):'聚联尚未验证',
-        '模型 '+model].filter(Boolean).join(' · ');
+        '模型 '+model,data.autoFetch?'新文献自动找全文开启':'新文献自动找全文关闭',data.resumePDF===false?'附件补齐后手动继续':'附件补齐后自动继续',
+        data.audit?'最近检查 '+time(data.audit.at)+'，缺项 '+data.audit.gaps+' 篇，待核对 '+data.audit.review+' 篇':''].filter(Boolean).join(' · ');
+      $('boardAlerts').textContent=warnings.join('。');
+      $('boardInfo').hidden=false;
+      if(warnings.length&&!signature)$('boardInfo').open=true;
       const next=JSON.stringify([data.revision||data.rows,data.account,latest?.items?.map(i=>i.key)]);
       if(signature!==next){signature=next;render();}else buttons();
     }catch(e){
@@ -143,9 +173,10 @@
         data=null;signature='';visible=[];selectedKeys.clear();
         $('boardRows').replaceChildren();$('boardInspector').hidden=true;$('boardHistory').textContent='';
       }
-      offline=true;$('dashboard').hidden=false;
+      offline=true;$('dashboard').hidden=false;$('boardInfo').hidden=true;
+      if(!data)for(const id of ['boardBulk','boardScroll','boardHint','boardEmpty','boardPages'])$(id).hidden=true;
       $('health').textContent='状态不可用 · '+e.message+'。远程操作暂停。';buttons();
-    }finally{loading=false;}
+    }finally{loading=false;if(refreshAgain){refreshAgain=false;update();}}
   }
   for(const [action,id] of Object.entries(operations))$(id).onclick=async()=>{
     if(working||stale())return;
@@ -169,10 +200,12 @@
     };
   }
   $('boardCheck').onchange=()=>{selectedKeys.clear();if($('boardCheck').checked)for(const p of visible)selectedKeys.set(p.key,revision(p));render();};
-  $('boardQuery').oninput=()=>{selectedKeys.clear();render();};
-  $('boardSelection').onclick=()=>{selectedOnly=!selectedOnly;filter='all';selectedKeys.clear();render();};
+  function flip(delta){page+=delta;render();$('boardScroll').scrollTop=0;}
+  $('boardPrev').onclick=()=>flip(-1);$('boardNext').onclick=()=>flip(1);
+  $('boardQuery').oninput=()=>{page=0;selectedKeys.clear();render();};
+  $('boardSelection').onclick=()=>{page=0;selectedOnly=!selectedOnly;filter='all';selectedKeys.clear();render();};
   $('boardClose').onclick=()=>{$('boardInspector').hidden=true;};
-  $('boardReset').onclick=()=>{stageFilter='all';selectedOnly=false;filter='active';$('boardQuery').value='';selectedKeys.clear();render();};
+  $('boardReset').onclick=()=>{page=0;stageFilter='all';selectedOnly=false;filter='active';$('boardQuery').value='';selectedKeys.clear();render();};
   $('reloadBoard').onclick=update;
   window.addEventListener('lf-selection-ready',()=>{if(selectedOnly&&data)render();});
   if(selectedOnly)filter='all';

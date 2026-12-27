@@ -25,6 +25,7 @@ async function testFlow(){
     const api=panel.arguments[0].api;
     expect((await api.queue()).role==='reader-standby','reader default');
     expect(panel.document.documentElement.scrollWidth<=panel.innerWidth,'horizontal overflow');
+    expect(panel.document.getElementById('jumpCenter'),'dashboard navigation');
     const attach=()=>Zotero.Attachments.importFromFile({file:dir+'/fixture.pdf',parentItemID:item.id});
     const a=await attach(),b=await attach();
     const annotation=new Zotero.Item('annotation');
@@ -61,7 +62,25 @@ async function testFlow(){
     };
     r.recovered=await manager.recoverFile(c.id);
     expect(r.recovered&&calls===1,'restore local copy');
-    dialog.close();panel.close();r.passed=true;
+    dialog.close();
+    await api.configure({role:'executor',model:'fixture',baseURL:'http://localhost:9527/v1'},'');
+    const el=id=>panel.document.getElementById(id);
+    el('reloadBoard').click();await wait(650);
+    const active=el('boardStages').querySelector('button[aria-pressed="true"]');
+    const css=node=>panel.getComputedStyle(node);
+    expect(active&&css(active).backgroundColor!==css(active.nextElementSibling).backgroundColor,'active filter contrast');
+    r.filterColor=css(active).backgroundColor;
+    for(const width of [760,1000]){
+      panel.resizeTo(width,760);await wait(250);
+      expect(panel.document.documentElement.scrollWidth<=panel.innerWidth,'overflow '+width);
+      const controls=Array.from(el('boardTools').querySelectorAll('button,input')).filter(n=>n.offsetWidth);
+      for(const n of controls)for(const other of controls)if(n!==other){
+        const a=n.getBoundingClientRect(),b=other.getBoundingClientRect();
+        expect(a.right<=b.left||a.left>=b.right||a.bottom<=b.top||a.top>=b.bottom,'overlapping filters');
+      }
+    }
+    r.layout=true;
+    panel.close();r.passed=true;
   }catch(e){r.error=String(e)+' '+String(e.stack).slice(0,450);}
   await IOUtils.writeUTF8(dir+'/check.json',JSON.stringify(r));
   Services.startup.quit(Services.startup.eAttemptQuit);
