@@ -1,0 +1,11 @@
+[Unit]
+Description=Send pending Literature Flow login reminder via Hermes
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.hermes
+Environment=HERMES_HOME=%h/.hermes
+EnvironmentFile=%h/.config/literature-flow-jlss.env
+UMask=0077
+TimeoutStartSec=90s
+ExecStart=/usr/bin/python3 %h/.local/lib/literature-flow-jlss/jlss_feishu.py --hermes %h/.hermes/hermes-agent/.hermes/bin/hermes --signal ${JLSS_SIGNAL}

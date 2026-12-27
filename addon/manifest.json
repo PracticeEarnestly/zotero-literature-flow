@@ -1,0 +1,16 @@
+{
+  "manifest_version": 2,
+  "name": "Literature Flow",
+  "version": "0.12.2",
+  "description": "Literature Flow with FullTextFlow acquisition, PDF management and L1–L3 reading.",
+  "homepage_url": "https://github.com/PracticeEarnestly/zotero-literature-flow",
+  "author": "Xiqing; derived workflow concepts from zotero-AI-Butler",
+  "applications": {
+    "zotero": {
+      "id": "literatureflow@zotero.local",
+      "strict_min_version": "9.0",
+      "strict_max_version": "11.*",
+      "update_url": "https://raw.githubusercontent.com/PracticeEarnestly/zotero-literature-flow/codex/literature-flow-v1-design/updates.json"
+    }
+  }
+}
