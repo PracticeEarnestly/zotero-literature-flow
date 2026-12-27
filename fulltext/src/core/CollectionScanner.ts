@@ -1,4 +1,4 @@
-import { hasUsablePDF } from "./AttachmentDetector";
+import { hasMainPDFRecord } from "./AttachmentDetector";
 import { extractItemMetadata, type ItemMetadata } from "./Metadata";
 
 export type ScanResult = {
@@ -46,7 +46,7 @@ export class CollectionScanner {
     for (const item of items) {
       if (!item?.isRegularItem?.()) continue;
       result.regular++;
-      if (await hasUsablePDF(item)) {
+      if (await hasMainPDFRecord(item)) {
         result.withPDF++;
         continue;
       }

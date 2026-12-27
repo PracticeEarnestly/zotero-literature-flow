@@ -188,3 +188,19 @@ footer { padding-bottom: 10px; }
 .problem-row .buttons { margin: 0; justify-content: flex-end; }
 .problem-details { padding: 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--notice); }
 @media (max-width: 700px) { .problem-row { align-items: stretch; flex-direction: column; } .problem-row .buttons { justify-content: flex-start; } }
+
+#dashboard { min-width:0; }
+#dashboard button[aria-pressed="true"] { background:var(--accent); color:var(--accent-contrast); }
+#dashboard button { min-height:34px; padding:6px 10px; font-size:14px; }
+#boardQuery { flex:1; min-width:180px; }
+#boardScroll { max-height:390px; margin-top:10px; }
+#boardTable { table-layout:fixed; min-width:700px; }
+#boardTable th:first-child { width:52px; }
+#boardTable th:nth-child(n+3) { width:84px; }
+#boardTable td { padding:10px 7px; vertical-align:middle; }
+#boardTable .boardTitle { width:100%; min-height:0; padding:0; border:none; color:var(--accent); background:transparent; font-weight:600; text-align:left; overflow-wrap:anywhere; }
+#boardTable .boardTitle:hover { text-decoration:underline; }
+#boardTable .boardProblem { color:var(--danger); font-weight:650; }
+#boardTable .hint { font-size:12px; }
+#health { max-width:760px; margin:0; }
+#localDetails { margin-bottom:18px; }

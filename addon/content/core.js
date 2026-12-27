@@ -261,7 +261,15 @@ var LFCore = (() => {
       this.busy = false; this.chain = Promise.resolve(); this.alive = true;
     }
     serial(fn) { const next = this.chain.then(fn); this.chain = next.catch(() => {}); return next; }
-    save() { return this.p.save(this.state); }
+    save() {
+      for(const t of this.state.tasks){
+        const last=t.history?.at(-1);
+        if(last && last.status===t.status && last.reason===(t.reason||'') && last.generation===t.generation)continue;
+        (t.history ||= []).push({at:this.p.now(),status:t.status,reason:t.reason||'',generation:t.generation});
+        if(t.history.length>80)t.history.shift();
+      }
+      return this.p.save(this.state);
+    }
     canRun() { return this.alive && this.state.role === 'executor' && !this.state.paused; }
     async controls(changes) {
       return this.serial(async () => {
@@ -357,7 +365,7 @@ var LFCore = (() => {
     }
     async observePDF(item,pdfKey) {
       return this.serial(async()=>{
-        if(!this.canRun()||!this.state.auto||!this.state.enabledAt||!this.state.pdfSeen)return false;
+        if(!this.canRun()||!this.state.auto||!this.state.enabledAt||!this.state.pdfSeen||this.state.resumePDF===false)return false;
         const key=item.scope+'/'+item.key+'/'+pdfKey;if(this.state.pdfSeen[key])return false;
         this.state.pdfSeen[key]=true;
         if(!item.writable||item.deleted||item.autoExcluded){await this.save();return false;}
@@ -424,17 +432,18 @@ var LFCore = (() => {
         return count;
       });
     }
-    async taskAction(ids, action) {
+    async taskAction(ids, action, expected) {
       if (!['cancel','retry','revalidate','refresh'].includes(action)) throw new Error('无效的任务操作');
       return this.serial(async()=>{
         if(['retry','revalidate','refresh'].includes(action) && !this.canRun())throw new Error('恢复执行队列后才能重试');
         const selected=new Set(ids);let count=0;
         for(const t of this.state.tasks){
           if(!selected.has(t.id))continue;
+          if(expected&&!expected.some(r=>r.id===t.id&&r.generation===t.generation&&r.state===t.status&&r.reason===t.reason&&r.archived===!!t.archived))continue;
           if(action==='cancel' && !['completed','cancelled'].includes(t.status)){
             t.status='cancelled';t.reason='user';t.generation++;count++;
           }else if(action==='refresh' && t.status==='waiting' && /^waiting-/.test(t.reason||'')){
-            t.nextAt=0;t.lastCheckedAt=0;count++;
+            delete t.holdForPDF;t.nextAt=0;t.lastCheckedAt=0;count++;
           }else if(action==='revalidate' && (t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed') && t.response){
             t.status='queued';t.reason='checking-saved-response';t.cachedOnly=true;t.nextAt=0;count++;
           }else if(action==='retry' && (t.status==='failed'||retryReview(t))){
@@ -467,13 +476,13 @@ var LFCore = (() => {
       this.busy=true;
       let t, generation;
       try {
-        const due=t=>!['review-interrupted-request','review-saved-response-missing'].includes(t.reason)&&['queued','running','waiting','ready_to_commit'].includes(t.status) && (!t.nextAt || t.nextAt<=this.p.now());
+        const due=t=>!(t.mode==='automatic'&&this.state.resumePDF===false&&t.holdForPDF)&&!['review-interrupted-request','review-saved-response-missing'].includes(t.reason)&&['queued','running','waiting','ready_to_commit'].includes(t.status) && (!t.nextAt || t.nextAt<=this.p.now());
         const candidates=this.state.tasks.filter(t=>due(t)&&(t.cachedOnly||t.response||!(this.state.service.until>this.p.now())));
         // Pick the least recently checked task so a short retry interval cannot
         // keep the head of a large waiting queue from ever reaching later work.
         t=candidates.find(t=>t.cachedOnly&&t.status==='queued') || candidates.reduce((old,current)=>!old || (current.lastCheckedAt||0)<(old.lastCheckedAt||0)?current:old,null);
         if(!t)return false;
-        this.lastSteppedTask=t;
+        this.lastSteppedTask=t;delete t.holdForPDF;
         t.lastCheckedAt=this.p.now();
         generation=t.generation;
         let item=await this.p.get(t.itemID);
@@ -551,6 +560,7 @@ var LFCore = (() => {
         const reason=e.code || e.message || 'internal-error';
         // Only controlled reason codes are persisted; never server bodies or credentials.
         t.reason=/^(waiting|review|output|network|http)-[a-zA-Z0-9-]+/.exec(reason)?.[0] || 'internal-error';
+        if(t.mode==='automatic' && /^waiting-(pdf|local-pdf)$/.test(t.reason)) t.holdForPDF=true;
         const retry=transient(t.reason);
         t.status=/^(waiting|review)-/.test(t.reason) || retry && t.attempts<3 ? 'waiting' : 'failed';
         if(t.status==='failed'&&retry&&this.state.service.until&&this.p.probe){

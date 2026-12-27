@@ -4,7 +4,7 @@ import { extractItemMetadata, normalizeQuery, type ItemMetadata } from "./Metada
 import { PdfImporter } from "./PdfImporter";
 import { QueueStore, type QueueEntry, type QueueTarget } from "./QueueStore";
 import { isRetryableState } from "./QueueStates";
-import { hasUsablePDF } from "./AttachmentDetector";
+import { hasUsablePDF, hasMainPDFRecord } from "./AttachmentDetector";
 import { NativeFullText } from "./NativeFullText";
 import { PdfVerifier } from "./PdfVerifier";
 import { getRetrievalStrategy } from "./RetrievalStrategy";
@@ -98,16 +98,16 @@ export class FlowEngine {
     } finally { this.checkingSession = false; }
   }
 
-  enqueueMetadata(list: ItemMetadata[], resumeWaitingAuth = false, resumeQuota = false, freshOnly = false): Promise<EnqueueResult> {
+  enqueueMetadata(list: ItemMetadata[], resumeWaitingAuth = false, resumeQuota = false, freshOnly = false, guard = () => true): Promise<EnqueueResult> {
     const generation = this.cancelGeneration;
     const task = this.submissionTail.then(() => generation === this.cancelGeneration
-      ? this.processMetadata(list, resumeWaitingAuth, resumeQuota, freshOnly)
+      ? this.processMetadata(list, resumeWaitingAuth, resumeQuota, freshOnly, guard)
       : { queued: 0, native: 0, skipped: list.length, failed: 0, waitingAuth: 0, waitingQuota: 0 });
     this.submissionTail = task.catch(() => {});
     return task;
   }
 
-  private async processMetadata(list: ItemMetadata[], resumeWaitingAuth: boolean, resumeQuota: boolean, freshOnly: boolean): Promise<EnqueueResult> {
+  private async processMetadata(list: ItemMetadata[], resumeWaitingAuth: boolean, resumeQuota: boolean, freshOnly: boolean, guard: () => boolean): Promise<EnqueueResult> {
     let queued = 0, native = 0, skipped = 0, failed = 0, waitingAuth = 0, waitingQuota = 0;
     const generation = this.cancelGeneration;
     const maxBatch = Math.max(1, Number(Zotero.Prefs.get(`${PREF_PREFIX}.maxBatch`) || 50));
@@ -115,10 +115,10 @@ export class FlowEngine {
     for (const metadata of list.slice(0, maxBatch)) {
       if (!this.enabled() || generation !== this.cancelGeneration) break;
       const item: any = Zotero.Items.get(metadata.itemID);
-      if (!item || item.deleted || (item.key && item.key!==metadata.itemKey) || item.libraryID!==metadata.libraryID || await hasUsablePDF(item)) { skipped++; continue; }
+      if (!item || item.deleted || (item.key && item.key!==metadata.itemKey) || item.libraryID!==metadata.libraryID || await hasMainPDFRecord(item)) { skipped++; continue; }
 
       const existing = QueueStore.load().find(e => e.libraryID === metadata.libraryID && e.itemKey === metadata.itemKey);
-      if (!this.enabled() || (freshOnly && existing)) { skipped++; continue; }
+      if (!guard() || !this.enabled() || (freshOnly && existing)) { skipped++; continue; }
       // A scheduled task may have been stopped while awaiting the submission lock.
       if (resumeWaitingAuth && (existing?.state !== "waiting_auth" || existing.submittedAt || existing.taskCode || existing.taskUUID || existing.resumePoll)) { skipped++; continue; }
       if (resumeQuota && existing?.state !== "waiting_quota") { skipped++; continue; }
@@ -197,8 +197,10 @@ export class FlowEngine {
 
       try {
         if (QueueStore.isCancelled(metadata.itemKey, metadata.libraryID)) continue;
+        if (!guard()) { this.cancelEntry(metadata.itemKey,metadata.libraryID); continue; }
         const quotaUntil = String(Zotero.Prefs.get(`${PREF_PREFIX}.quotaRetryAfter`) || "");
         if (Date.parse(quotaUntil) > Date.now()) {
+          if (strategy === "jlss_then_zotero" && await this.tryNativeFallback(item,metadata,"聚联当日额度已满")) { native++; continue; }
           this.deferForQuota(metadata, quotaUntil);
           waitingQuota++;
           continue;
@@ -250,6 +252,7 @@ export class FlowEngine {
           if (isDailyQuotaError(message)) {
             const retryAfter = nextQuotaAttempt();
             Zotero.Prefs.set(`${PREF_PREFIX}.quotaRetryAfter`, retryAfter);
+            if (strategy === "jlss_then_zotero" && await this.tryNativeFallback(item,metadata,"聚联当日额度已满")) { native++; continue; }
             this.deferForQuota(metadata, retryAfter);
             // Also postpone other waiting records, including those outside this batch.
             for (const entry of QueueStore.load().filter(e => e.state === "waiting_quota")) {
@@ -316,6 +319,7 @@ export class FlowEngine {
           QueueStore.patch(entry.itemKey, entry.libraryID, { state: "done", retryAfter: undefined, error: undefined, diagnosticMessage: "已有可用 PDF，未重复提交聚联。" });
           continue;
         }
+        if (await hasMainPDFRecord(item)) continue;
         const metadata = extractItemMetadata(item);
         if (metadata.queryText) list.push(metadata);
         else QueueStore.patch(entry.itemKey, entry.libraryID, { state: "failed", retryAfter: undefined, error: "缺少检索信息，已停止自动重试。", diagnosticMessage: undefined });
@@ -325,7 +329,7 @@ export class FlowEngine {
     finally { this.resumingQuota = false; }
   }
 
-  async enqueueItems(items: any[], freshOnly = false) {
+  async enqueueItems(items: any[], freshOnly = false, guard = () => true) {
     const list: ItemMetadata[] = [];
     for (const item of items) {
       if (!item?.isRegularItem?.()) continue;
@@ -334,12 +338,12 @@ export class FlowEngine {
       if (md.queryText) list.push(md);
     }
     const max = Math.max(1, Number(Zotero.Prefs.get(`${PREF_PREFIX}.maxBatch`) || 50));
-    const result = await this.enqueueMetadata(list,false,false,freshOnly);
+    const result = await this.enqueueMetadata(list,false,false,freshOnly,guard);
     result.skipped += items.length - Math.min(max,list.length);
     return result;
   }
 
-  async retryProblemEntries(targets: QueueTarget[]): Promise<EnqueueResult> {
+  async retryProblemEntries(targets: QueueTarget[],guard=()=>true): Promise<EnqueueResult> {
     const keys = new Set(targets.map(e => `${e.libraryID}:${e.itemKey}`));
     const problem = QueueStore.load().filter(e => keys.has(`${e.libraryID}:${e.itemKey}`) && isRetryableState(e.state));
     const list: ItemMetadata[] = [];
@@ -352,7 +356,7 @@ export class FlowEngine {
       else skipped++;
     }
     const maxBatch = Math.max(1, Number(Zotero.Prefs.get(`${PREF_PREFIX}.maxBatch`) || 50));
-    const result = await this.enqueueMetadata(list);
+    const result = await this.enqueueMetadata(list,false,false,false,guard);
     result.skipped += skipped + Math.max(0, list.length - maxBatch);
     return result;
   }
@@ -432,6 +436,7 @@ export class FlowEngine {
         QueueStore.patch(entry.itemKey,entry.libraryID,{state:"done",error:undefined,diagnosticMessage:"已有可用 PDF，无需再次提交。"});
         continue;
       }
+      if (await hasMainPDFRecord(item)) continue;
       if (entry.resumePoll || entry.submittedAt || entry.taskUUID || entry.taskCode || entry.resourceUUID) {
         QueueStore.patch(entry.itemKey, entry.libraryID, { state: "submitted", error: undefined });
         continue;
@@ -485,6 +490,7 @@ export class FlowEngine {
           continue;
         }
 
+        if (await hasMainPDFRecord(item)) continue;
         const match = this.matchRecord(records, entry);
         if (!match) {
           const unmatchedPolls = Number(entry.unmatchedPolls || 0) + 1;

@@ -149,9 +149,16 @@ test("verification error after commit preserves the new attachment for review", 
   assert.deepEqual(env.stats.erased, []);
 });
 
-test("missing local PDF and deleted attachments do not prevent legitimate retrieval", async () => {
+test("a synced main PDF record arriving before its file prevents duplicate import", async () => {
   const env = setup();
   env.add("/missing.pdf"); env.files.delete("/missing.pdf");
+  await assert.rejects(env.run(), /文件同步/);
+  assert.equal(env.stats.downloads,0);
+  assert.equal(env.stats.imports,0);
+});
+
+test("deleted attachments do not prevent legitimate retrieval", async () => {
+  const env = setup();
   env.add("/trashed.pdf", "old", { deleted: true });
   await env.run();
   assert.equal(env.stats.downloads, 1);

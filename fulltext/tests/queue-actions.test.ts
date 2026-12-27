@@ -14,6 +14,7 @@ function setup(initial: any[], options: any = {}) {
   const sandbox: any = {
     PREF_PREFIX: "test", TASK_FAILED: new Set(["3", "6"]), TASK_SUCCESS: "2",
     Zotero: { Prefs: { get: (key: string) => prefs.get(key), set: (key: string, value: any) => prefs.set(key, value) }, Items: { get: (id: number) => items.get(id) } },
+    hasMainPDFRecord: async (item:any)=>Boolean(options.hasRecord?.(item)||options.hasPDF?.(item)),
     hasUsablePDF: async (item: any) => Boolean(options.hasPDF?.(item)),
     extractItemMetadata: metadata,
     getRetrievalStrategy: () => "jlss_only",
@@ -288,4 +289,23 @@ test("an unavailable notifier does not prevent verified task recovery", async()=
   env.sandbox.JLSSClient.testConnection=async()=>true;
   await env.engine.tick();
   assert.deepEqual(env.submitted,["A"]);
+});
+
+test("quota fallback respects strategy and keeps tomorrow's retry when native misses",async()=>{
+ for(const found of [true,false]){
+  const item=entry('A','failed'),r=setup([item]);let calls=0;
+  r.prefs.set("test.quotaRetryAfter",new Date(Date.now()+200000).toISOString());
+  r.sandbox.getRetrievalStrategy=()=>"jlss_then_zotero";
+  r.sandbox.NativeFullText={tryFind:async()=>{calls++;return {found};}};
+  await r.engine.retryProblemEntries([item]);assert.equal(calls,1);
+  assert.equal(r.store.find('A',1).state,found?'done':'waiting_quota');assert.equal(r.submitted.length,0);
+ }
+});
+test("late PDF metadata and a withdrawn claim prevent queued submissions",async()=>{
+ const item=entry('A','failed');
+ for(const hasRecord of [true,false]){
+  const r=setup([item],{hasRecord:()=>hasRecord});
+  await r.engine.retryProblemEntries([item],()=>hasRecord);
+  assert.equal(r.submitted.length,0);
+ }
 });

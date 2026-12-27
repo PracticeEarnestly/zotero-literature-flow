@@ -28,6 +28,7 @@ export type QueueEntry = {
   lastCheckedAt?: string;
   nextCheckAt?: string;
   retryAfter?: string;
+  history?: {at:number;state:QueueState}[];
   taskUUID?: string;
   resourceUUID?: string;
   taskCode?: string;
@@ -71,6 +72,13 @@ export class QueueStore {
   }
 
   static save(entries: QueueEntry[]) {
+    for (const entry of entries) {
+      const events=entry.history ||= [];
+      if (events[events.length-1]?.state!==entry.state) {
+        events.push({at:Date.now(),state:entry.state});
+        if (events.length>80) events.shift();
+      }
+    }
     Zotero.Prefs.set(`${PREF_PREFIX}.queue`, JSON.stringify(entries));
   }
 

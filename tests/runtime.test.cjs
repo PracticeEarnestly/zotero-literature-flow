@@ -19,7 +19,7 @@ function runtime(acquisition){
  Components.classes['@mozilla.org/security/hash;1'].createInstance=()=>({SHA256:1,init(){this.h=crypto.createHash('sha256');},update(b){this.h.update(b);},finish(){return this.h.digest('latin1');}});
  const IOUtils={exists:async p=>files.has(p),read:async p=>Buffer.from(files.get(p)),copy:async(a,b)=>files.set(b,files.get(a)),readUTF8:async p=>{if(!files.has(p))throw new Error('not found');return files.get(p);},writeUTF8:async(p,v)=>files.set(p,v),makeDirectory:async()=>{},stat:async()=>({size:3,lastModified:123})};
  const context=vm.createContext({acquisition,Zotero,Services,Components,IOUtils,PathUtils:path.posix,TextEncoder,AbortController,rootURI:'resource://test/',setTimeout:(fn,ms)=>{const id=++timerID;timers.push({id,fn,ms});return id;},clearTimeout:id=>{const index=timers.findIndex(t=>t.id===id);if(index>=0)timers.splice(index,1);},ChromeUtils:{importESModule:()=>({FilePicker:class{modeOpen=0;modeSave=1;returnCancel=1;file='/export.json';init(){}appendFilter(){}async show(){return 0;}}})},fetch:async(url,options)=>{assert(!tx);requests++;return {ok:true,json:async()=>url.endsWith('/models')?{data:[{id:'test'}]}:{choices:[{finish_reason:'stop',message:{content:'A supported finding.\nDATA_AVAILABILITY: NotReported\nDATA_ACCESSION: Not reported\nZOTERO_TAGS_JSON_START\n{"evidence":["Evidence:E2"]}\nZOTERO_TAGS_JSON_END'}}]}};}});
- for(const f of ['lib/markdown-it.min.js','core.js','notes.js','workflow.js'])vm.runInContext(fs.readFileSync('addon/content/'+f,'utf8'),context,{filename:f});
+ for(const f of ['lib/markdown-it.min.js','core.js','notes.js','center.js','workflow.js'])vm.runInContext(fs.readFileSync('addon/content/'+f,'utf8'),context,{filename:f});
  return {context,Zotero,Services,logins,files,items,menus,timers,parent,lib,collections,openedNotes,get requests(){return requests;},get saves(){return saves;},get commits(){return commits;},get args(){return args;},async start(){await context.LiteratureFlow.startup();menus[0].menus[0].menus[0].onCommand(null,{items:[parent]});},async configure(){await args.api.configure({role:'executor',baseURL:'http://localhost:9527/v1',model:'test'},'local-test-key');await args.api.resume();},async tick(){await timers.shift().fn();}};
 }
 test('host adapter startup is standby, menus register once, selection is read-only',async()=>{const r=runtime();await r.start();assert.equal(r.menus.length,3);const v=await r.args.api.view(r.args,false);assert.equal(v.role,'reader-standby');assert.equal(r.requests,0);assert.equal(r.saves,0);assert.equal(v.items[0].input.mode,'PDF_TEXT');await r.context.LiteratureFlow.shutdown();});
@@ -434,4 +434,75 @@ test('executor does not submit stopped, previously queued, paused or already att
    request();await flow.checkPDFRequests();assert.equal(sent,0);assert.equal(r.parent.tags.length,2);
  }
  state=undefined;await r.args.api.pause();request();await flow.checkPDFRequests();assert.equal(sent,0);
+});
+
+async function freshPaper(){
+ let sent=0,now=Date.now();
+ const link={sync:async()=>{},module:{permitted:()=>true,record:()=>null,canSubmit:()=>true,status:()=>({}),submit:async(items,guard)=>{if(guard())sent+=items.length;}}};
+ const r=runtime(link);
+ r.Zotero.Items.get=id=>r.items.get(id);
+ r.context.Date=class extends Date{static now(){return now;}};
+ r.parent.getAttachments=()=>[];
+ r.parent.getField=k=>k==='title'?'new publication':'';
+ r.Zotero.Items.getAll=async()=>[];
+ await r.start();await r.configure();const api=r.args.api;
+ await api.startAutomation();await api.pipelineOption('autoFetch',true);
+ now+=1000;
+ r.Zotero.Items.getAll=async()=>[r.parent];await api.resume();
+ return {r,api,advance:ms=>now+=ms,sent:()=>sent};
+}
+test('only a new personal L1 with missing PDF triggers one automatic lookup after sync grace',async()=>{
+ const {r,api,advance,sent}=await freshPaper();
+ await r.tick();assert.equal(sent(),0);advance(120001);
+ r.Zotero.Sync={Runner:{syncInProgress:true}};await r.tick();assert.equal(sent(),0);
+ r.Zotero.Sync.Runner.syncInProgress=false;await r.tick();await r.tick();assert.equal(sent(),1);
+ assert.equal((await api.queue()).tasks[0].reason,'waiting-pdf');assert.equal(r.requests,0);
+ r.parent.getAttachments=()=>[2];advance(35000);await r.tick();assert.equal(r.requests,1);assert.equal(r.commits,1);
+});
+for(const mode of ['cancel','disabled','pause','excluded','arrived','preexisting'])test('automatic lookup skips '+mode,async()=>{
+ const {r,api,advance,sent}=await freshPaper();await r.tick();advance(140000);
+ if(mode==='cancel')await api.taskAction([(await api.queue()).tasks[0].id],'cancel');
+ if(mode==='disabled')await api.pipelineOption('autoFetch',false);
+ if(mode==='pause')await api.pause();
+ if(mode==='excluded'){r.parent.tags=['skip'];await api.setExcludedTags(['skip']);}
+ if(mode==='arrived')r.parent.getAttachments=()=>[2];
+ if(mode==='preexisting'){await api.pipelineOption('autoFetch',false);await api.pipelineOption('autoFetch',true);}
+ await r.tick();assert.equal(sent(),0);
+});
+test('resume after PDF can be disabled independently of auto acquisition',async()=>{
+ const {r,api,advance,sent}=await freshPaper();await api.pipelineOption('resumePDF',false);
+ await r.tick();advance(140000);await r.tick();assert.equal(sent(),1);
+ r.parent.getAttachments=()=>[2];advance(35000);await r.tick();assert.equal(r.requests,0);
+ await api.pipelineOption('resumePDF',true);await r.tick();assert.equal(r.requests,1);
+});
+test('periodic sweep repairs lost new L1 and leaves untouched history alone',async()=>{
+ const {r,advance}=await freshPaper(),path='/profile/literature-flow-v1/state.json';
+ const s=JSON.parse(r.files.get(path));s.tasks=[];s.lastAudit=null;
+ const sim=runtime();sim.files.set(path,JSON.stringify(s));sim.parent.getAttachments=()=>[];
+ sim.parent.getField=r.parent.getField;
+ await sim.start();await sim.tick();
+ assert.equal((await sim.args.api.queue()).tasks.length,1);
+});
+test('supplement alone and mismatch never enter inference',async()=>{
+ const r=runtime();r.items.get(2).getField=()=> 'Supplementary information';
+ await r.start();await r.configure();assert.equal((await r.args.api.view(r.args,false)).items[0].input,'waiting-pdf');
+ const link={sync:async()=>{},module:{permitted:()=>true,status:()=>({}),record:()=>({state:'review',attachmentID:2})}};
+ const a=runtime(link);await a.start();await a.configure();await a.args.api.action(a.args,false,'fill',1);await a.tick();
+ assert.equal((await a.args.api.queue()).tasks[0].reason,'review-pdf-identity');assert.equal(a.requests,0);
+});
+test('restore uses the original managed attachment only and never overwrites a local file',async()=>{
+ const r=runtime();await r.start();let downloads=0;const path='/attachment/paper.pdf';
+ r.items.get(2).isImportedAttachment=()=>true;r.Zotero.Sync={Runner:{downloadFile:async p=>{downloads++;assert.equal(p.id,2);r.files.set(path,'pdf');}}};
+ await assert.rejects(r.args.api.restorePDF(r.args),/已经存在/);r.files.delete(path);
+ await r.args.api.restorePDF(r.args);assert.equal(downloads,1);assert.equal(r.requests,0);
+});
+test('dashboard filters private material, rejects stale actions, and archives without deleting',async()=>{
+ const {r,api}=await freshPaper();await r.tick();const d=await api.dashboard(),token=d.rows[0].token;
+ assert.equal(d.rows[0].pdf,'missing');assert.equal(d.rows[0].history.at(-1).status,'waiting');
+ assert(!JSON.stringify(d).match(/local-test-key|localhost|response|profile/));
+ for(const bad of [{account:'user:321'},{at:1}])await assert.rejects(api.operate({...d,...bad},'cancel',[token]));
+ assert.equal(await api.operate(d,'cancel',[token]),1);
+ await assert.rejects(api.operate(d,'cancel',[token]),/队列已变化/);
+ const current=await api.dashboard();assert.equal(await api.operate(current,'archive',[current.rows[0].token]),1);
+ assert((await api.dashboard()).rows[0].archived);assert.equal(r.parent.deleted,false);
 });

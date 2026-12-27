@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 var LiteratureFlow = (() => {
   const C=LFCore, N=LFNotes, PREF='extensions.zotero.literatureFlowV1.config', LOGIN='chrome://literature-flow';
-  let engine,pack,dir,config,observer,timer,stopped=false,writeChain=Promise.resolve(),automationEpoch=0,lastReconcileAt=0;
+  let center,engine,pack,dir,config,observer,timer,stopped=false,writeChain=Promise.resolve(),automationEpoch=0,lastReconcileAt=0;
   const debounce=new Map(),menuIDs=[],panels=new Set(),controllers=new Set(),fulltextAttempts=new Map(),mineruPreviews=new Map();
   const defaults={baseURL:'',model:'Qwen3.6-27B-AWQ-Hermes-256K',allowedGroups:[],excludedTags:[],excludedCollectionKeys:[],debounceMs:2500,intervalMs:5000,reconcileMs:300000,fulltextRetryMs:900000,bindings:{}};
   const isFilePDF=a=>!!a&&!a.deleted&&(a.attachmentContentType==='application/pdf'||a.isPDFAttachment?.())&&a.attachmentLinkMode!==(Zotero.Attachments?.LINK_MODE_LINKED_URL??3)&&!C.supplementaryPDF(a.getField('title'));
@@ -81,7 +81,14 @@ var LiteratureFlow = (() => {
       if(!item?.isRegularItem?.() || item.deleted || !allowed(item))continue;
       const itemScope=scope(item.libraryID),tags=item.getTags().map(t=>t.tag),k=itemScope+'/'+item.key,r=C.rating(item.getField('extra'),tags,engine.state.tagAdapter),old=engine.state.baseline[k];
       const exclusion=autoExclusion(item,tags),needsExclusionUpdate=exclusion ? engine.state.tasks.some(t=>t.parent===item.key&&t.scope===itemScope&&t.mode==='automatic'&&!['completed','cancelled','failed'].includes(t.status)) : engine.state.tasks.some(t=>t.parent===item.key&&t.scope===itemScope&&t.mode==='automatic'&&t.status==='cancelled'&&t.reason==='automation-excluded');
-      if(!force && !needsExclusionUpdate && old && old.value===r.value && old.status===r.status)continue;
+      if(!force && !needsExclusionUpdate && old && old.value===r.value && old.status===r.status){
+        if(engine.state.firstSeenAt[k]>=engine.state.repairFrom && !exclusion &&
+           !engine.state.tasks.some(t=>t.scope===itemScope&&t.parent===item.key&&t.stage==='L1')){
+          const snapshot=await get(item.id);
+          if(snapshot){const row=engine.audit(snapshot);if(row.eligible)changed+=await engine.fillAudit([row]);}
+        }
+        continue;
+      }
       const snapshot=await get(item.id);if(snapshot){await engine.observe(snapshot);changed++;}
     }
     return changed;
@@ -114,11 +121,12 @@ var LiteratureFlow = (() => {
     retryAuditAt=Date.now()+300000;
     const {checked,historical,multiple,rows,at}=await auditRecent();
     if(!engine.canRun()||!engine.state.auto)return;
-    engine.state.lastAudit={format:2,at,checked,historical,multiple,fulltext:!!moduleLink?.module?.permitted(),gaps:rows.filter(r=>r.eligible).length,review:rows.filter(r=>r.issues.some(i=>/review|deleted|conflict|rating/.test(i))).length};
+    const repaired=await engine.fillAudit(rows.filter(r=>r.eligible&&r.firstSeen>=engine.state.repairFrom));
+    engine.state.lastAudit={format:2,repaired,at,checked,historical,multiple,fulltext:!!moduleLink?.module?.permitted(),gaps:rows.filter(r=>r.eligible).length,review:rows.filter(r=>r.issues.some(i=>/review|deleted|conflict|rating/.test(i))).length};
     await engine.save();
   }
   async function reconcilePDFs(){
-    if(!engine?.canRun()||!engine.state.auto||!engine.state.enabledAt)return;
+    if(!engine?.canRun()||!engine.state.auto||!engine.state.enabledAt||engine.state.resumePDF===false)return;
     const rows=[];
     for(const lib of Zotero.Libraries.getAll().filter(l=>l.libraryID===Zotero.Libraries.userLibraryID || l.libraryType==='group' && config.allowedGroups.includes(l.groupID))){
       for(const parent of await Zotero.Items.getAll(lib.libraryID,true,false)){
@@ -189,7 +197,7 @@ var LiteratureFlow = (() => {
         if(!['title','DOI','url'].some(k=>String(raw.getField(k)||'').trim())&&!/(?:^|\n)PMID\s*:\s*\d+/i.test(raw.getField('extra'))){invalid++;continue;}
         ready.push(raw);
       }
-      const skipped='已有主文 PDF '+existing+' 篇，已有请求或记录 '+known+' 篇，不适用 '+invalid+' 篇。';
+      const skipped='已有主文附件记录 '+existing+' 篇（文件缺失请用工作流诊断恢复），已有请求或记录 '+known+' 篇，不适用 '+invalid+' 篇。';
       if(!ready.length){notice('没有需要提交的文献',papers.length?skipped+' 已有记录请在 P520 全文任务中心核对。':'请选择可编辑的文献或其子条目。');return;}
       const limit=ft?.batchLimit?.()||50;
       const count=Math.min(ready.length,limit);
@@ -407,7 +415,7 @@ var LiteratureFlow = (() => {
   async function input(item,stage,contract,guard) {
     const parent=await Zotero.Items.getAsync(item.id),atts=await Zotero.Items.getAsync(parent.getAttachments());
     const binding=config.bindings[item.scope+'/'+item.key];
-    const allPdfs=atts.filter(a=>a.attachmentContentType==='application/pdf' && !a.deleted);
+    const allPdfs=atts.filter(a=>a&&!a.deleted&&(a.attachmentContentType==='application/pdf'||a.isPDFAttachment?.())&&(binding||!C.supplementaryPDF(a.getField('title'))));
     // A linked URL is a web link, not a downloaded PDF file. Keep it in
     // Zotero, but do not let it compete with file-based attachments.
     const pdfs=binding ? allPdfs : allPdfs.filter(a=>a.attachmentLinkMode!==(Zotero.Attachments?.LINK_MODE_LINKED_URL ?? 3));
@@ -415,9 +423,14 @@ var LiteratureFlow = (() => {
     const autoKey=candidates.length ? C.choosePDF(candidates,parent.getField('title'),parent.getField('DOI')) : null;
     const pdf=binding ? pdfs.find(p=>p.key===binding.pdf) : pdfs.length===1 ? pdfs[0] : pdfs.find(p=>p.key===autoKey);
     if(!pdf)throw new Error(binding ? 'review-pdf-binding-missing' : pdfs.length>1 ? 'waiting-main-pdf-selection' : allPdfs.length ? 'waiting-local-pdf' : 'waiting-pdf');
-    if(candidates.length && guard)await mergeIdenticalPDFs(parent,pdfs,pdf,candidates,guard);
     const path=await pdf.getFilePathAsync();
     if(!path || !await IOUtils.exists(path))throw new Error('waiting-local-pdf');
+    const ft=moduleLink?.module;
+    const receipt=ft?.permitted?.()&&ft.record?.(parent);
+    if(receipt?.state==='review' && (!receipt.attachmentID||receipt.attachmentID===pdf.id))throw new Error('review-pdf-identity');
+    if(receipt&&['downloading','native_search'].includes(receipt.state))throw new Error('waiting-pdf-check');
+    if(ft?.available?.()&&ft.checkFile && !await ft.checkFile(path))throw new Error('review-pdf-damaged');
+    if(candidates.length && guard)await mergeIdenticalPDFs(parent,pdfs,pdf,candidates,guard);
     const st=await IOUtils.stat(path);
     if(binding?.markdown) {
       const md=atts.find(a=>a.key===binding.markdown);
@@ -543,7 +556,10 @@ var LiteratureFlow = (() => {
       readResponse:read,writeResponse:async(id,g,value)=>{const p=responsePath(id,g);await atomic(p,value);return p;},
       findResponse:async(id,g)=>await IOUtils.exists(responsePath(id,g))?responsePath(id,g):null
     },pack,state);
-    engine.state.device ||= uuid();await engine.recover();
+    engine.state.device ||= uuid();engine.state.repairFrom ||= Date.now();await engine.recover();
+    center=LFCenter({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTimeout,dir,engine,scope,uuid,hash,isFilePDF,
+      ft:()=>moduleLink?.module,act:(ids,action,rows)=>api.taskAction(ids,action,rows)});
+    try{await center.start();}catch{Zotero.debug('[Literature Flow] peer disabled');}
     if(engine.state.role!=='disabled')registerObserver();
     registerMenus();
     if(engine.canRun()){await reconcileRequests();if(engine.state.auto){await reconcileAuto();await reconcilePDFs();}}
@@ -565,14 +581,60 @@ var LiteratureFlow = (() => {
       },config.debounceMs));}
     }},['item'],'literature-flow-v1');
   }
+  // One new parent per pass. Persist a claim before any provider call. Removing
+  // the PDF history must not silently resubmit a previously stopped request.
+  async function automaticFulltext(){
+    const {fetchFrom,firstSeenAt,tasks}=engine.state,ft=moduleLink?.module;
+    if(!fetchFrom||!engine.canRun()||!engine.state.auto||!ft?.permitted()||Zotero.Sync?.Runner?.syncInProgress)return;
+    const claims=engine.state.fetchClaims||={};
+    for(const t of tasks){
+      const k=t.scope+'/'+t.parent,first=firstSeenAt[k];
+      const valid=()=>engine.canRun()&&engine.state.auto&&engine.state.fetchFrom===fetchFrom&&
+        ft.permitted()&&!Zotero.Sync?.Runner?.syncInProgress&&t.mode==='automatic'&&!t.archived&&
+        t.status==='waiting'&&/^waiting-(pdf|local-pdf)$/.test(t.reason);
+      if(t.stage!=='L1'||!valid()||!(first>fetchFrom)||Date.now()-first<120000)continue;
+      const raw=await Zotero.Items.getAsync(t.itemID);
+      if(!raw||raw.deleted||raw.key!==t.parent||raw.libraryID!==Zotero.Libraries.userLibraryID||
+         scope(raw.libraryID)!==t.scope||!allowed(raw)||pendingPDF(raw).length||config.bindings[k]||
+         autoExclusion(raw,raw.getTags().map(v=>v.tag)))continue;
+      const item=await get(t.itemID);
+      if(!item||!engine.valid(t,item,t.generation)||C.inspect(item,pack,tasks).L1.state!=='missing')continue;
+      const pdfs=(await Zotero.Items.getAsync(raw.getAttachments())).filter(isFilePDF);
+      if(pdfs.length){
+        const pdf=pdfs[0];
+        if(pdfs.length!==1||!pdf.isImportedAttachment?.()||!Zotero.Sync?.Runner?.downloadFile||
+           Date.now()-(t.lastRestore||0)<900000)continue;
+        const path=await pdf.getFilePathAsync();
+        if(path&&await IOUtils.exists(path))continue;
+        if(valid()){
+          t.lastRestore=Date.now();await engine.save();
+          if(valid())await Zotero.Sync.Runner.downloadFile(pdf);
+          t.nextAt=0;
+        }
+        return;
+      }
+      if(claims[k]||!valid()||!ft.canSubmit(raw))continue;
+      const guard=()=>valid()&&!raw.deleted&&allowed(raw)&&!pendingPDF(raw).length&&
+        !autoExclusion(raw,raw.getTags().map(v=>v.tag))&&!config.bindings[k]&&
+        scope(raw.libraryID)===t.scope&&raw.key===t.parent&&!raw.getAttachments().some(id=>isFilePDF(Zotero.Items.get?.(id)));
+      claims[k]=Date.now();await engine.save();
+      if(!guard()||await primaryPDF(raw)||!guard()){delete claims[k];await engine.save();continue;}
+      try{
+        const result=await ft.submit([raw],guard);
+        if(result?.skipped&&!ft.entry?.(raw)){delete claims[k];await engine.save();}
+      }catch(e){t.fetchProblem=true;await engine.save();throw e;}
+      return;
+    }
+  }
   function schedule(){if(stopped)return;timer=setTimeout(async()=>{try{
     if(Date.now()-lastReconcileAt>=config.reconcileMs){lastReconcileAt=Date.now();await reconcileRequests();await reconcileAuto();await reconcilePDFs();}
     try{await dailyAudit();}catch{Zotero.debug('[Literature Flow] daily audit failed');}
     const stepped=await engine.step();
+    try{await automaticFulltext();}catch{Zotero.debug('[Literature Flow] automatic PDF request needs checking');}
     if(stepped&&engine.canRun()&&engine.lastSteppedTask){const item=await get(engine.lastSteppedTask.itemID);if(item?.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);}
   }catch{Zotero.debug('[Literature Flow] worker error');}schedule();},config.intervalMs);}
   async function shutdown(){
-    automationEpoch++;stopped=true;clearTimeout(timer);for(const t of debounce.values())clearTimeout(t);debounce.clear();
+    automationEpoch++;stopped=true;center?.stop();clearTimeout(timer);for(const t of debounce.values())clearTimeout(t);debounce.clear();
     if(observer)Zotero.Notifier.unregisterObserver(observer);observer=null;
     for(const id of menuIDs)Zotero.MenuManager.unregisterMenu(id);
     for(const c of controllers)c.abort();
@@ -614,7 +676,7 @@ var LiteratureFlow = (() => {
     const actions=target=>[
       task(target,'查看状态与任务表','overview'),
       ...(target==='main/library/item'?[readL1]:[]),
-      task(target,target==='main/library/collection'?'检查本分类（只读）':'检查选中文献（只读）','check'),
+      task(target,target==='main/library/collection'?'检查本分类（只读）':'检查这篇文献 · 工作流诊断','check'),
       task(target,'按当前评分补齐缺失','fill-rating'),
       task(target,'补齐至 L1 概览','fill-l1'),
       task(target,'补齐至 L2 证据卡','fill-l2'),
@@ -671,6 +733,9 @@ var LiteratureFlow = (() => {
     return ft;
   }
   const api={
+    dashboard:()=>center.list(),
+    operate:(snapshot,action,tokens)=>center.operate(snapshot,action,tokens),
+    locatePaper:key=>center.locate(key),
     async settings(){return {config:{...config,bindings:undefined},role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,contract:pack.id};},
     async openL1(args){
       const items=await selected(args,false);
@@ -770,7 +835,7 @@ var LiteratureFlow = (() => {
         tasks.push({...Object.fromEntries(['id','scope','parent','stage','status','reason','mode','revision','attempts','archived','calls','nextAt'].map(k=>[k,t[k]])),canRevalidate:(t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed')&&!!t.response,title:(typeof p?.getField==='function'&&p.getField('title'))||t.parent});
       }
       const fulltext=isReader()&&moduleLink?.module?.available()?{reader:true,message:'阅读端 · 找全文请求通过 Zotero 同步交给 P520。'}:moduleLink?.module?.permitted()?moduleLink.module.status():{message:moduleLink?.message||'全文模块未启用'};
-      return {fulltext,role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,baselineCount:Object.keys(engine.state.baseline).length,lastAudit:engine.state.lastAudit,service:engine.state.service,connectionReady:!!config.baseURL.trim()&&!!config.model.trim(),contract:pack.id,reviveCancelledOnPDF:engine.state.reviveCancelledOnPDF!==false,tasks};
+      return {fulltext,autoFetch:!!engine.state.fetchFrom,resumePDF:engine.state.resumePDF!==false,role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,baselineCount:Object.keys(engine.state.baseline).length,lastAudit:engine.state.lastAudit,service:engine.state.service,connectionReady:!!config.baseURL.trim()&&!!config.model.trim(),contract:pack.id,reviveCancelledOnPDF:engine.state.reviveCancelledOnPDF!==false,tasks};
     },
     async consolidate(args,recursive,options={}){
       if(engine.state.role!=='executor')throw new Error('请在执行设备上整合笔记');
@@ -822,16 +887,41 @@ var LiteratureFlow = (() => {
       }
       return result;
     },
+    async pipelineOption(name,enabled){
+      if(engine.state.role!=='executor'||!['resumePDF','autoFetch'].includes(name)||typeof enabled!=='boolean')throw Error('请在执行端设置');
+      if(name==='autoFetch')await engine.controls({fetchFrom:enabled?Date.now():0});
+      else {
+        for(const t of engine.state.tasks)if(t.mode==='automatic'&&t.status==='waiting'&&/^waiting-(pdf|local-pdf)$/.test(t.reason)){
+          t.holdForPDF=!enabled;if(enabled)t.nextAt=0;
+        }
+        await engine.controls({resumePDF:enabled});
+      }
+    },
     async setPDFCancelPolicy(revive){
       if(engine.state.role!=='executor')throw new Error('请在执行设备上更改此设置');
       await engine.serial(async()=>{engine.state.reviveCancelledOnPDF=!!revive;await engine.save();});return engine.state.reviveCancelledOnPDF;
     },
-    async taskAction(ids,action){const count=await engine.taskAction(ids,action);for(const t of engine.state.tasks.filter(t=>ids.includes(t.id))){const item=await get(t.itemID);if(item?.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);}return count;},
+    async taskAction(ids,action,rows){const count=await engine.taskAction(ids,action,rows);for(const t of engine.state.tasks.filter(t=>ids.includes(t.id))){const item=await get(t.itemID);if(item?.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);}return count;},
+    async restorePDF(args){
+      const items=await selected(args,false);
+      if(items.length!==1)throw Error('请选择单篇文献');
+      const raw=await Zotero.Items.getAsync(items[0].id);
+      const pdfs=(await Zotero.Items.getAsync(raw.getAttachments())).filter(isFilePDF);
+      if(pdfs.length!==1||!pdfs[0].isImportedAttachment?.()||!Zotero.Sync?.Runner?.downloadFile)
+        throw Error('仅支持单个已存储的主文附件。链接文件需在原电脑核对路径。');
+      const pdf=pdfs[0],path=await pdf.getFilePathAsync();
+      if(path&&await IOUtils.exists(path))throw Error('文件已经存在，未重新下载。');
+      if(Zotero.Sync.Runner.syncInProgress)throw Error('正在同步，请稍后重试。');
+      await Zotero.Sync.Runner.downloadFile(pdf);
+      const local=await pdf.getFilePathAsync();
+      if(!local||!await IOUtils.exists(local))throw Error('文件尚未恢复，请检查文件同步或原设备。');
+      for(const t of engine.state.tasks)if(t.itemID===raw.id&&t.reason==='waiting-local-pdf')t.nextAt=0;
+    },
     async view(args,recursive){
       const items=await selected(args,recursive);
       const report=[];
       for(const i of items){let source;try{const s=await input(i);source={mode:s.mode,characters:s.text.length,coverage:s.coverage,pdfKey:s.pdfKey,pdfSelection:s.pdfSelection};}catch(e){source=e.message;}
-        report.push({id:i.id,key:i.key,title:i.title,audit:engine.audit(i),writable:i.writable,autoExcluded:i.autoExcluded,remoteRequests:i.tags.filter(tag=>requestPattern.test(tag)).map(tag=>Number(requestPattern.exec(tag)[1])),remoteProgress:remoteProgress(i),pdfProgress:pdfProgress(i.tags),rating:C.rating(i.extra,i.tags,engine.state.tagAdapter),levels:Object.fromEntries(Object.entries(C.inspect(i,pack,engine.state.tasks)).map(([s,v])=>[s,{state:v.state,note:v.note?.key,shared:v.shared}])),input:source});}
+        report.push({scope:i.scope,id:i.id,key:i.key,title:i.title,audit:engine.audit(i),writable:i.writable,autoExcluded:i.autoExcluded,remoteRequests:i.tags.filter(tag=>requestPattern.test(tag)).map(tag=>Number(requestPattern.exec(tag)[1])),remoteProgress:remoteProgress(i),pdfProgress:pdfProgress(i.tags),rating:C.rating(i.extra,i.tags,engine.state.tagAdapter),levels:Object.fromEntries(Object.entries(C.inspect(i,pack,engine.state.tasks)).map(([s,v])=>[s,{state:v.state,note:v.note?.key,shared:v.shared}])),input:source});}
       return {config:{...config,bindings:undefined},role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,contract:pack.id,items:report,tasks:engine.state.tasks.map(({id,parent,stage,status,reason,mode,revision,attempts})=>({id,parent,stage,status,reason,mode,revision,attempts}))};
     },
     async configure(values,token){

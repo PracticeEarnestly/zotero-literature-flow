@@ -1,7 +1,7 @@
 import { PREF_PREFIX } from "../config";
 import type { FlowEngine } from "./FlowEngine";
 import { extractItemMetadata } from "./Metadata";
-import { hasUsablePDF } from "./AttachmentDetector";
+import { hasMainPDFRecord } from "./AttachmentDetector";
 
 export class AutoWatcher {
   private observerID: any = null;
@@ -16,7 +16,7 @@ export class AutoWatcher {
         if (!auto.size) return;
         for (const id of ids || []) {
           const item: any = Zotero.Items.get(id);
-          if (!this.engine.enabled() || !item?.isRegularItem?.() || item.deleted || await hasUsablePDF(item)) continue;
+          if (!this.engine.enabled() || !item?.isRegularItem?.() || item.deleted || await hasMainPDFRecord(item)) continue;
           const memberships: number[] = item.getCollections?.() || [];
           let enabled = false;
           for (const cid of memberships) {

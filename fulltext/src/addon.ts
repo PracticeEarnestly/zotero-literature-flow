@@ -1,3 +1,4 @@
+import { isMainPDF } from "./core/AttachmentDetector";
 import { FlowEngine } from "./core/FlowEngine";
 import { AutoWatcher } from "./core/AutoWatcher";
 import { Menus } from "./ui/Menus";
@@ -48,6 +49,30 @@ export class FullTextFlowAddon {
   available = () => false;
   permitted = () => false;
   batchLimit() { return Math.max(1,Number(Zotero.Prefs.get(PREF_PREFIX+".maxBatch") || 50)); }
+  records(){return QueueStore.load();}
+  async retryCurrent(entry: any){
+    const item=await Zotero.Items.getAsync(entry.itemID);
+    if(!item||item.deleted||item.key!==entry.itemKey||item.libraryID!==entry.libraryID||!this.permitted())return false;
+    const attachments=await Zotero.Items.getAsync(item.getAttachments());
+    if(attachments.some(isMainPDF))return false;
+    const current=QueueStore.find(item.key,item.libraryID);
+    if(current?.state!=='failed'||current.updatedAt!==entry.updatedAt||!this.permitted())return false;
+    let accepted=false;
+    const result=await this.engine.retryProblemEntries([entry],()=>{
+      if(accepted)return this.permitted();
+      const row=QueueStore.find(item.key,item.libraryID);
+      return accepted=this.permitted()&&row?.state==='failed'&&row.updatedAt===entry.updatedAt;
+    });
+    return !result.skipped;
+  }
+  record(item: any) { return QueueStore.find(item.key,item.libraryID); }
+  async checkFile(path: string) {
+    // Local PDFs can be smaller than the provider's download threshold.
+    try {
+      const head=await IOUtils.read(path,{maxBytes:1024});
+      return String.fromCharCode(...Array.from(head as Uint8Array)).includes("%PDF-");
+    } catch { return false; }
+  }
   entry(item: any) { return QueueStore.find(item.key,item.libraryID)?.state; }
   status() {
     const entries = QueueStore.load();
@@ -67,10 +92,10 @@ export class FullTextFlowAddon {
   canSubmit(item: any) {
     return !QueueStore.find(item.key,item.libraryID) && !!extractItemMetadata(item).queryText;
   }
-  async submit(items: any[]) {
+  async submit(items: any[], guard = () => true) {
     if (!this.permitted()) throw new Error("请先恢复执行端");
     const fresh=items.filter(item=>this.canSubmit(item));
-    const result=await this.engine.enqueueItems(fresh,true);
+    const result=await this.engine.enqueueItems(fresh,true,guard);
     result.skipped+=items.length-fresh.length;
     return result;
   }

@@ -1,6 +1,6 @@
 import type { QueueEntry } from "./QueueStore";
 import { PdfVerifier, type VerificationResult } from "./PdfVerifier";
-import { localPDFAttachments } from "./AttachmentDetector";
+import { localPDFAttachments, hasMainPDFRecord } from "./AttachmentDetector";
 import { AttachmentGuard } from "./AttachmentGuard";
 import { QueueStore } from "./QueueStore";
 
@@ -28,6 +28,7 @@ export class PdfImporter {
     const existing = (await localPDFAttachments(item))[0];
     if (existing) return this.reuse(existing.attachment, "条目已有本地 PDF，已跳过重复下载；原附件保留。");
 
+    if (await hasMainPDFRecord(item)) throw Error("已有主文附件，请先恢复文件同步。");
     const directory = await Zotero.Attachments.createTemporaryStorageDirectory();
     const file = directory.clone();
     const filename = `FullTextFlow-${this.fileBaseName(entry)}.pdf`;
@@ -48,6 +49,7 @@ export class PdfImporter {
       }
       // Even a different PDF is preserved; don't overwrite or add another full text.
       const latest = (await localPDFAttachments(item))[0];
+      if (!latest && await hasMainPDFRecord(item)) throw Error("已同步主文附件记录，请等待文件同步。");
       if (latest) return this.reuse(latest.attachment, "下载期间条目已新增本地 PDF，已保留原附件并跳过本次导入；请核对现有全文。", true);
       this.checkCancelled(entry);
       const attachment: any = await Zotero.Attachments.createURLAttachmentFromTemporaryStorageDirectory({

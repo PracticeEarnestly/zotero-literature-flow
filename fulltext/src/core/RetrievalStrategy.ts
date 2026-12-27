@@ -17,7 +17,7 @@ export const RETRIEVAL_STRATEGY_OPTIONS: Array<{ value: RetrievalStrategy; label
   {
     value: "jlss_then_zotero",
     label: "聚联优先 → Zotero 后补",
-    description: "先使用聚联；仅在聚联明确失败、提交失败或下载失败时再尝试 Zotero。"
+    description: "先使用聚联；在聚联额度用尽、明确失败、提交失败或下载失败时再尝试 Zotero。"
   },
   {
     value: "zotero_then_jlss",
