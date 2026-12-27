@@ -34,10 +34,10 @@ function setup() {
       Promise: { delay: async () => {} }, Libraries: { get: () => ({ hasTrash: true }) },
       Items: { getAsync: async (ids: number | number[]) => Array.isArray(ids) ? ids.map(id => items.get(id)) : items.get(ids),
         trash: async (ids: number[]) => { trashed.push(Array.from(ids)); for (const id of ids) items.get(id).deleted = true; } },
-      DB: { executeTransaction: async (fn: any) => { await transactionHook?.(); return fn(); } }
+      DB: { valueQueryAsync: async () => null, executeTransaction: async (fn: any) => { await transactionHook?.(); return fn(); } }
     },
     IOUtils: {
-      makeDirectory: async () => {}, writeJSON: async () => {},
+      exists: async (path:string) => files.has(path), makeDirectory: async () => {}, writeJSON: async () => {},
       stat: async (path: string) => { if (!files.has(path)) throw new Error("Missing file"); return { ...files.get(path) }; },
       read: async (path: string) => Uint8Array.from(Buffer.from(files.get(path).content.slice(0, 5)))
     },
@@ -193,6 +193,21 @@ class Element {
   addEventListener(event: string, fn: Function) { this.events.set(event, fn); }
   async fire(event: string) { await this.events.get(event)?.(); }
 }
+test("missing PDF recovery is limited to scanned stored files and checks identity twice",async()=>{
+ const e=setup();const original=e.files.get(e.b.path);
+ e.files.delete(e.b.path);e.files.delete(e.a.path);e.a.stored=false;
+ const result=await e.scan();assert.equal(result.missing.length,2);
+ let calls=0;
+ e.sandbox.Zotero.Sync={Runner:{downloadFile:async(item:any)=>{calls++;e.files.set(item.path,original);}}};
+ await assert.rejects(e.scanner.recoverFile(e.a.id),/扫描/);
+ e.b.key="MOVED";await assert.rejects(e.scanner.recoverFile(e.b.id),/变化/);e.b.key="F12";
+ e.sandbox.Zotero.Sync.Runner.syncInProgress=true;
+ await assert.rejects(e.scanner.recoverFile(e.b.id),/同步/);assert.equal(calls,0);
+ e.sandbox.Zotero.Sync.Runner.syncInProgress=false;
+ assert.equal(await e.scanner.recoverFile(e.b.id),true);
+ await assert.rejects(e.scanner.recoverFile(e.b.id),/扫描/);
+ assert.equal(calls,1);assert.equal(e.trashed.length,0);
+});
 async function uiSetup() {
   const xml = readFileSync(new URL("../addon/content/duplicate-manager.xhtml", import.meta.url), "utf8");
   const elements = new Map([...xml.matchAll(/\bid="([^"]+)"/g)].map(match => [match[1], new Element()]));

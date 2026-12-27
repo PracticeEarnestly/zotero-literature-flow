@@ -35,6 +35,15 @@ function setup(initial: any[], options: any = {}) {
 }
 const entry = (itemKey: string, state: string, libraryID = 1, extra: any = {}) => ({ itemKey, libraryID, itemID: itemKey.charCodeAt(0) + libraryID * 100, title: itemKey, state, createdAt: "2026-10-25T00:00:00Z", ...extra });
 
+test("corrupt queue is preserved even if a writer tries to replace it",()=>{
+ const {prefs,store}=setup([]);
+ for(const raw of ['{','{}','[null]','[{"state":"done"}]']){
+   prefs.set('test.queue',raw);
+   assert.throws(()=>store.load(),/损坏/);
+   assert.throws(()=>store.save([]),/损坏/);
+   assert.equal(prefs.get('test.queue'),raw);
+ }
+});
 test("retry submits only selected failed/stopped tasks instead of skipping reset queued entries", async () => {
   const records = [entry("A", "failed"), entry("B", "cancelled"), entry("C", "failed"), entry("D", "review"), entry("E", "pending")];
   const { store, engine, submitted } = setup(records);

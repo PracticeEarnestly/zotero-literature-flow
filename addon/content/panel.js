@@ -165,7 +165,7 @@ async function refresh(){
   await renderSourceCatalog();
 }
 function matchesTaskFilter(t,filter){
-  if(t.archived&&finished(t))return filter==='archived';
+  if(t.archived)return filter==='archived';
   return filter==='all'||filter==='attention'&&needsAttention(t)||filter==='active'&&!finished(t)||
     filter==='running'&&['running','ready_to_commit'].includes(t.status)||t.status===filter;
 }
@@ -179,12 +179,12 @@ function renderTaskFilters(){
   }
 }
 function selectionState(){
-  const rows=visibleTasks().filter(t=>!['completed','cancelled'].includes(t.status)),ids=new Set(rows.map(t=>t.id));
+  const rows=visibleTasks().filter(t=>!t.archived&&!['completed','cancelled'].includes(t.status)),ids=new Set(rows.map(t=>t.id));
   for(const id of selectedTasks)if(!ids.has(id))selectedTasks.delete(id);
   $('selectTasks').checked=rows.length>0&&rows.every(t=>selectedTasks.has(t.id));$('selectTasks').indeterminate=selectedTasks.size>0&&!$('selectTasks').checked;
   $('selectTasks').disabled=!rows.length;
   const visible=visibleTasks(),archiving=taskFilter!=='archived';
-  $('archiveVisible').disabled=queueState?.role!=='executor'||!visible.some(finished);
+  $('archiveVisible').disabled=queueState?.role!=='executor'||!visible.some(t=>finished(t)||t.archived);
   $('archiveVisible').textContent=archiving?'归档当前已结束任务':'恢复当前归档';
   $('checkSaved').disabled=queueState?.paused||queueState?.role!=='executor'||!rows.some(t=>selectedTasks.has(t.id)&&t.canRevalidate);
   $('cancelTasks').disabled=!selectedTasks.size;
@@ -200,7 +200,7 @@ async function operateTasks(ids,action){
   if(action==='retry'&&!confirm(`重新请求 ${ids.length} 个任务？将使用当前来源调用模型，已有笔记保留。`))return;
   try{const count=await api.taskAction(ids,action);for(const id of ids)selectedTasks.delete(id);queueSignature='';message(`${action==='cancel'?'已取消':action==='refresh'?'已安排重新检查':action==='revalidate'?'已排队检查已存结果（不调用模型）':'已重新排队'} ${count} 个任务。已有笔记保留。`);await refreshQueue();}catch(e){message(e.message||String(e));}
 }
-function needsAttention(t){return t.status==='failed'||t.status==='waiting'&&(/^(review-|waiting-(pdf|local-pdf|local-markdown|stale-index|fulltext|main-pdf))/.test(t.reason||''));}
+function needsAttention(t){if(t.archived)return false;return t.status==='failed'||t.status==='waiting'&&(/^(review-|waiting-(pdf|local-pdf|local-markdown|stale-index|fulltext|main-pdf))/.test(t.reason||''));}
 async function showProblem(t){
   const box=$('problemDetails');box.hidden=false;box.textContent='正在检查已保存结果…';box.scrollIntoView({block:'nearest'});
   try{const d=await api.diagnoseTask(t.id),lines=[t.title+' · '+t.stage,reasonLabels[t.reason]||t.reason||'需要处理'];
@@ -244,7 +244,7 @@ function renderQueue(){
     b.addEventListener('click',()=>Promise.resolve(fn()).catch(e=>message(e.message)));return b;
   };
   function select(parent,tasks,label){
-    const ids=tasks.filter(t=>!finished(t)).map(t=>t.id);
+    const ids=tasks.filter(t=>!t.archived&&!finished(t)).map(t=>t.id);
     const cb=node(parent,'input');cb.type='checkbox';cb.disabled=!ids.length;cb.setAttribute('aria-label',label);
     cb.checked=!!ids.length&&ids.every(id=>selectedTasks.has(id));cb.indeterminate=!cb.checked&&ids.some(id=>selectedTasks.has(id));
     cb.addEventListener('change',()=>{for(const id of ids)if(cb.checked)selectedTasks.add(id);else selectedTasks.delete(id);renderQueue();});
@@ -294,6 +294,7 @@ function renderQueue(){
       }
       const actions=node(line,'div',undefined,'task-actions');
       if(needsAttention(t))buttonFor(actions,'查看原因',()=>showProblem(t));
+      if(t.archived)continue;
       if(t.canRevalidate)buttonFor(actions,'检查结果',()=>operateTasks([t.id],'revalidate'),locked);
       if(retryable(t))buttonFor(actions,'重新请求',()=>operateTasks([t.id],'retry'),locked);
       if(!finished(t))buttonFor(actions,'取消',()=>operateTasks([t.id],'cancel')).classList.add('danger');
@@ -311,13 +312,21 @@ function renderAutomation(){
   $('automationStatus').textContent=active?'自动处理已开启':q.auto&&q.paused?'自动处理已暂停':q.role!=='executor'?'本机仅阅读，未开启自动处理':'自动处理未开启';
   $('automationHint').textContent=active?'Zotero 打开时运行。暂停会同时暂停手动任务。':q.auto&&q.paused?'点击继续即可恢复，原有任务与历史记录保留。':!q.connectionReady?'首次使用：展开高级设置，填写模型连接。':'点击开启，由本机负责后续文献处理。';
   $('automationToggle').textContent=active?'暂停自动处理':!q.connectionReady?'设置并开启':q.auto&&q.paused?'继续自动处理':'开启自动处理';
-  $('automationToggle').disabled=automationBusy;
+  $('automationToggle').disabled=automationBusy||q.pairedReader;
+  $('saveStart').disabled=!!q.pairedReader;
+  $('role').querySelector('option[value="executor"]').disabled=!!q.pairedReader;
+  if(q.pairedReader){
+    $('automationToggle').textContent='由 P520 执行';
+    $('automationHint').textContent='已配对 P520，执行进度见统一任务中心。切换执行设备前请先解除配对。';
+  }
   if(q.service?.until){
     $('automationHint').textContent='连续 '+q.service.failures+' 次服务异常，新请求暂缓。恢复运行后，将在 '+new Date(q.service.until).toLocaleString()+' 起按需探测。已存结果可继续检查。';
   }
+  $('automationHistory').hidden=!!q.pairedReader;
+  $('automationCounts').hidden=!!q.pairedReader;
   $('automationHistory').textContent=q.baseline?`历史保护已启用${Number.isInteger(q.baselineCount)?' · 已记录 '+q.baselineCount+' 篇文献':''}。继续运行不会重建历史记录，已有结果不会重复生成。`:'首次开启只记录当前文献，不批量处理历史文献。';
   $('reviveCancelledOnPDF').checked=q.reviveCancelledOnPDF!==false;$('reviveCancelledOnPDF').disabled=q.role!=='executor';
-  const count=status=>q.tasks.filter(t=>status.includes(t.status)).length;
+  const count=status=>q.tasks.filter(t=>!t.archived&&status.includes(t.status)).length;
   $('automationCounts').textContent=`处理中 ${count(['running','ready_to_commit'])} · 排队 / 等待 ${count(['queued','waiting'])} · 失败 ${count(['failed'])}`;
 }
 function confirmExecutor(){return queueState.role==='executor'||confirm('将本机设为负责处理文献的唯一设备？请确认其他设备及旧方案的自动扫描已暂停，初始同步已完成。');}
@@ -337,7 +346,7 @@ $('automationToggle').addEventListener('click',async()=>{
   finally{automationBusy=false;await refreshQueue();}
 });
 $('reviveCancelledOnPDF').addEventListener('change',async e=>{try{await api.setPDFCancelPolicy(e.target.checked);message(e.target.checked?'新增 PDF 或评分变化时可自动恢复已取消任务。':'自动触发不会恢复已取消任务；你仍可手动重新提交。');await refreshQueue();}catch(err){message(err.message||String(err));await refreshQueue();}});
-$('showTasks').addEventListener('click',()=>{$('localDetails').open=true;$('queueSection').scrollIntoView({behavior:'smooth'});document.querySelector('[data-task-filter].active')?.focus({preventScroll:true});});
+$('showTasks').addEventListener('click',()=>{if(!$('dashboard').hidden){$('dashboard').scrollIntoView({behavior:'smooth'});$('boardQuery').focus({preventScroll:true});return;}$('localDetails').open=true;$('queueSection').scrollIntoView({behavior:'smooth'});document.querySelector('[data-task-filter].active')?.focus({preventScroll:true});});
 let acquiring=false;
 function selectedMissing(t){return selectedTasks.has(t.id)&&!t.archived&&t.status==='waiting'&&t.reason==='waiting-pdf';}
 $('findSelected').addEventListener('click',async()=>{
@@ -384,7 +393,7 @@ $('selectTasks').addEventListener('change',()=>{for(const t of visibleTasks())if
 $('queueRefresh').addEventListener('click',()=>refreshQueue().catch(e=>message(e.message)));
 $('checkSaved').addEventListener('click',()=>operateTasks(visibleTasks().filter(t=>selectedTasks.has(t.id)&&t.canRevalidate).map(t=>t.id),'revalidate'));
 $('archiveVisible').addEventListener('click',async()=>{
-  const ids=visibleTasks().filter(finished).map(t=>t.id),archive=taskFilter!=='archived';
+  const ids=visibleTasks().filter(t=>finished(t)||t.archived).map(t=>t.id),archive=taskFilter!=='archived';
   if(!ids.length||!confirm((archive?'归档':'恢复')+ids.length+' 条已结束记录？不会删除笔记或重新运行。'))return;
   try{await api.archive(ids,archive);await refreshQueue();}catch(e){message(e.message);}
 });

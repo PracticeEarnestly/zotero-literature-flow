@@ -2,23 +2,24 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Literature Flow</title><meta charset="utf-8"/><link rel="stylesheet" href="panel.css"/></head>
 <body>
-<header><span class="eyebrow">LITERATURE FLOW · 0.12.0 PREVIEW</span><h1>文献工作流</h1><p>按评分自动补齐 L1–L3，进度与操作集中在任务表。</p></header>
+<header><span class="eyebrow">LITERATURE FLOW · 0.12.1 PREVIEW</span><h1>文献工作流</h1><p>按评分自动补齐 L1–L3，进度与操作集中在任务表。</p></header>
 <main>
 <section id="diagnosis" hidden="hidden"><h2>工作流诊断</h2><div id="diagnosticRows"></div>
 <div class="buttons"><button id="recheckPaper">重新检查</button><button id="restorePDF">从 Zotero 同步恢复附件</button></div></section>
 <section id="dashboard" hidden="hidden">
 <div class="queue-heading"><div><h2>统一任务中心</h2><p class="hint" id="health" role="status"></p></div><button id="reloadBoard">刷新状态</button></div>
+<div class="buttons" id="boardStages" role="group" aria-label="操作阶段"></div>
 <div class="buttons" id="boardFilters" aria-label="文献状态"></div>
 <div class="buttons"><input type="search" id="boardQuery" aria-label="搜索文献或原因" placeholder="搜标题、条目 key 或原因"/>
 <button id="boardSelection">仅当前选择</button><button id="boardReset">重置筛选</button><button id="retryAll">重试筛选内全部失败</button><button id="archiveAll">归档筛选内已结束</button></div>
 <div class="buttons">
 <label class="inline"><input type="checkbox" id="boardCheck"/> 全选筛选结果</label><span id="boardCount" class="hint"></span>
 <button id="boardRetry" class="primary">重试失败</button><button id="boardCancel">取消进行中</button>
-<button id="boardRefresh">复查等待项</button><button id="boardArchive">归档已结束</button>
+<button id="boardRefresh">复查等待项</button><button id="boardArchive">归档记录</button><button id="boardRestore" hidden="hidden">恢复显示</button>
 </div>
-<p class="hint" id="boardHint">仅操作筛选内符合条件的阶段。点击标题定位原文献，点历史查看记录。归档仅隐藏已完成及已取消的记录，保留附件、笔记和任务历史。</p>
+<p class="hint" id="boardHint">按篇选择，仅操作筛选内的阶段。点标题定位，点已完成的阅读阶段打开笔记。归档保留全部原始记录。</p>
 <div class="tablewrap" id="boardScroll"><table id="boardTable"><thead><tr><th>选择</th><th>文献及原因</th><th>PDF</th><th>L1</th><th>L2</th><th>L3</th><th>操作</th></tr></thead><tbody id="boardRows"></tbody></table></div>
-<pre class="problem-details" hidden="hidden" id="boardHistory"></pre>
+<div id="boardInspector" hidden="hidden"><button id="boardClose">收起历史</button><pre class="problem-details" id="boardHistory"></pre></div>
 </section>
 <section id="automationSection" aria-labelledby="automationHeading">
 <div class="automation-top"><div><h2 id="automationHeading">自动处理文献</h2><p id="automationStatus" class="automation-status" role="status">正在读取状态…</p><p id="automationHint" class="hint"></p></div><button id="automationToggle" class="primary" disabled="disabled">正在读取…</button></div>

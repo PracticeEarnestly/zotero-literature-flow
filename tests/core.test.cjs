@@ -326,6 +326,11 @@ test('automatic rating changes do not discard failed saved results',async()=>{
  const t=await cachedFailure(f);const path=t.response;f.item.extra='rate: 5';await f.e.observe(f.item);
  assert.equal(t.response,path);assert.equal(t.status,'failed');assert.equal(f.e.state.tasks.length,1);
 });
+test('failed history can be hidden and restored without losing the saved response',async()=>{
+ const f=fixture();const t=await cachedFailure(f);const original=t.response;
+ assert.equal(await f.e.archive([t.id],true),1);assert(t.archived);assert.equal(t.status,'failed');
+ assert.equal(await f.e.archive([t.id],false),1);assert(!t.archived);assert.equal(t.response,original);
+});
 test('archiving is reversible and never drops completed evidence or active tasks',async()=>{
  const f=fixture();await f.e.plan(f.item,3);await f.e.step();
  const [done,queued,cancelled]=f.e.state.tasks;await f.e.taskAction([cancelled.id],'cancel');

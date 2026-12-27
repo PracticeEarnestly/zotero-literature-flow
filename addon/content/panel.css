@@ -202,5 +202,11 @@ footer { padding-bottom: 10px; }
 #boardTable .boardTitle:hover { text-decoration:underline; }
 #boardTable .boardProblem { color:var(--danger); font-weight:650; }
 #boardTable .hint { font-size:12px; }
+#boardTable tr.task-selected { background:var(--notice); box-shadow:inset 4px 0 0 var(--accent); }
+#boardTable .boardMuted { color:var(--muted); font-size:12px; }
+#boardTable .boardMatch { font-weight:600; }
+#boardTable .noteLink { border:0; background:none; padding:0; text-decoration:underline; color:var(--accent); }
+#boardInspector { margin-top:12px; }
+#boardHistory { max-height:220px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
 #health { max-width:760px; margin:0; }
 #localDetails { margin-bottom:18px; }

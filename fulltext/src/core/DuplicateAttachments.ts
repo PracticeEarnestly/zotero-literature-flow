@@ -4,7 +4,7 @@ import { AnnotationMerge } from "./AnnotationMerge";
 export interface DuplicateFile {
   id: number; key: string; libraryID: number; parentID: number;
   title: string; path: string; attachmentPath: string; size: number; modified: number; hash: string;
-  annotations: number; notes: number; protectedReason: string; mergeReason: string;
+  stored?: boolean; annotations: number; notes: number; protectedReason: string; mergeReason: string;
 }
 export interface DuplicateGroup {
   id: string; parentID: number; libraryID: number; title: string; files: DuplicateFile[];
@@ -16,6 +16,33 @@ export class DuplicateAttachments {
   private busy = false;
   private stopped = false;
   private batchID?: string;
+  private missing = new Map<number, { key:string; parentID:number; libraryID:number; attachmentPath:string }>();
+  async recoverFile(id:number) {
+    const expected=this.missing.get(id);
+    if (this.busy || this.stopped || !expected) throw new Error("请先重新扫描缺失附件。");
+    this.busy=true;
+    try {
+      const parent=await Zotero.Items.getAsync(expected.parentID);
+      return await AttachmentGuard.withItemLock(parent, async () => {
+        const item=await Zotero.Items.getAsync(id);
+        const valid=()=> !this.stopped && parent && !parent.deleted && parent.isRegularItem()
+          && parent.libraryID===expected.libraryID && item && !item.deleted && item.isStoredFileAttachment()
+          && item.isPDFAttachment() && item.key===expected.key && item.libraryID===expected.libraryID
+          && item.parentID===parent.id && item.attachmentPath===expected.attachmentPath;
+        if (!valid() || !Zotero.Sync?.Runner?.downloadFile) throw new Error("附件或同步设置已变化，请重新扫描。");
+        const path=await item.getFilePathAsync();
+        if (path && await IOUtils.exists(path)) throw new Error("文件已存在，未重新下载。");
+        if (!valid() || Zotero.Sync.Runner.syncInProgress) throw new Error("请等待同步结束后重新扫描。");
+        await Zotero.Sync.Runner.downloadFile(item);
+        const local=await item.getFilePathAsync();
+        if (!valid() || !local || !await IOUtils.exists(local)) throw new Error("未确认文件恢复，请检查文件同步或原设备。");
+        await this.inspect(item,parent,true);
+        this.missing.delete(id);
+        this.groups.clear();
+        return true;
+      });
+    } finally { this.busy=false; }
+  }
   beginBatch() {
     if (this.busy || this.stopped) throw new Error("请完成扫描后再开始操作。");
     this.batchID = Services.uuid.generateUUID().toString().replace(/[{}]/g, "");
@@ -23,14 +50,27 @@ export class DuplicateAttachments {
   cancel() { this.stopped = true; }
   private checkCancelled() { if (this.stopped) throw new Error("扫描已取消；未修改任何附件。"); }
 
+  private metadataReason(item: any) {
+    if (item.getTags?.().length || Object.keys(item.getRelations?.() || {}).length) {
+      return "附件有标签或关联，请人工核对";
+    }
+    return "";
+  }
+
+  private async referenceReason(item: any) {
+    if (typeof Zotero.DB.valueQueryAsync !== "function") return "无法核实笔记引用，请人工核对";
+    const found = await Zotero.DB.valueQueryAsync("SELECT 1 FROM itemNotes WHERE note LIKE ? LIMIT 1", ["%" + item.key + "%"]);
+    return found ? "有笔记引用此附件，请保留或人工核对" : "";
+  }
+
   private protection(item: any) {
     const annotations = item.getAnnotations(true).length;
     const notes = item.getNotes(true).length + (item.getNote().trim() ? 1 : 0);
     const library = Zotero.Libraries.get(item.libraryID);
     const protectedReason = annotations || notes ? "有批注或笔记（包括回收站中的），请人工处理"
-      : !item.isStoredFileAttachment() ? "链接文件仅展示，不在此清理"
-      : !item.isEditable() || !library || !library.hasTrash ? "无编辑权限或资料库无回收站" : "";
-    return { annotations, notes, protectedReason, mergeReason: AnnotationMerge.reason(item) };
+      : this.metadataReason(item) || (!item.isStoredFileAttachment() ? "链接文件仅展示，不在此清理"
+      : !item.isEditable() || !library || !library.hasTrash ? "无编辑权限或资料库无回收站" : "");
+    return { annotations, notes, protectedReason, mergeReason: this.metadataReason(item) || AnnotationMerge.reason(item) };
   }
 
   private async inspect(item: any, parent: any, hash = false): Promise<DuplicateFile> {
@@ -43,8 +83,11 @@ export class DuplicateAttachments {
     if (before.type !== "regular" || !before.size) throw new Error("附件文件不可用。");
     const result: DuplicateFile = { id: item.id, key: item.key, libraryID: item.libraryID,
       parentID: parent.id, title: String(item.getField("title") || item.key), path, attachmentPath: item.attachmentPath,
-      size: before.size, modified: before.lastModified, hash: "", ...this.protection(item) };
+      stored: item.isStoredFileAttachment(), size: before.size, modified: before.lastModified, hash: "", ...this.protection(item) };
     if (hash) {
+      const reason = await this.referenceReason(item);
+      result.protectedReason ||= reason;
+      result.mergeReason ||= reason;
       const magic = await IOUtils.read(path, { maxBytes: 5 });
       if (Array.from(magic).map((b: number) => String.fromCharCode(b)).join("") !== "%PDF-") {
         throw new Error("文件不是有效的 PDF 文件头。");
@@ -61,7 +104,8 @@ export class DuplicateAttachments {
   async scan(source: any[] | (() => Promise<any[]>), progress: (text: string) => void = () => {}) {
     if (this.busy) throw new Error("已有操作正在进行。");
     this.busy = true; this.stopped = false; this.batchID = undefined; this.groups.clear();
-    const groups: DuplicateGroup[] = [], skipped: string[] = [];
+    this.missing.clear();
+    const groups: DuplicateGroup[] = [], skipped: string[] = [], missing: any[] = [];
     let checked = 0;
     try {
       const parents = typeof source === "function" ? await source() : source;
@@ -77,11 +121,21 @@ export class DuplicateAttachments {
           const sizes = new Map<number, DuplicateFile[]>();
           for (const item of attachments) {
             this.checkCancelled();
-            if (!item || item.deleted || !item.isPDFAttachment()) continue;
+            if (!item || item.deleted || !item.isPDFAttachment() ||
+                item.attachmentLinkMode === (Zotero.Attachments?.LINK_MODE_LINKED_URL ?? 3)) continue;
             try {
               const file = await this.inspect(item, parent);
               sizes.set(file.size, [...(sizes.get(file.size) || []), file]);
-            } catch (error) { skipped.push(`${item.key}：${error.message || error}`); }
+            } catch (error) {
+              skipped.push(`${item.key}：${error.message || error}`);
+              try {
+                const path=await item.getFilePathAsync();
+                if (item.deleted || (path && await IOUtils.exists(path))) continue;
+                const stored=!!item.isStoredFileAttachment() && !!item.attachmentPath;
+                if (stored) this.missing.set(item.id,{key:item.key,parentID:parent.id,libraryID:parent.libraryID,attachmentPath:item.attachmentPath});
+                missing.push({id:item.id,parentID:parent.id,key:item.key,title:String(parent.getField("title")||parent.key),stored});
+              } catch { /* Inaccessible files remain in the skipped list. */ }
+            }
           }
           for (const candidates of sizes.values()) {
             if (candidates.length < 2) continue;
@@ -114,7 +168,7 @@ export class DuplicateAttachments {
       this.checkCancelled();
       for (const group of groups) this.groups.set(group.id, group);
       // Return detached data so changes in the UI cannot change the trusted snapshots.
-      return JSON.parse(JSON.stringify({ groups, skipped, checked }));
+      return JSON.parse(JSON.stringify({ groups, skipped, checked, missing }));
     } finally { this.busy = false; }
   }
 
@@ -143,6 +197,7 @@ export class DuplicateAttachments {
           if (["key", "path", "attachmentPath", "size", "modified", "hash"].some(key => file[key] !== snapshot[key])) {
             throw new Error(`${snapshot.key} 在扫描后发生变化，请重新扫描。`);
           }
+          if (id === keeperID && !item.isStoredFileAttachment()) throw new Error("请选择本地存储的 PDF 作为保留附件。");
           if (merge) {
             if (file.mergeReason) throw new Error(`${file.key}：${file.mergeReason}`);
             if (file.annotations !== snapshot.annotations) throw new Error("批注数量在扫描后变化，请重新扫描。");
@@ -169,7 +224,8 @@ export class DuplicateAttachments {
               || !item.isPDFAttachment() || item.key !== file.key || item.attachmentPath !== file.attachmentPath) {
               throw new Error("附件状态已变化，请重新扫描。");
             }
-            if (merge ? AnnotationMerge.reason(item) : item.id !== keeperID && this.protection(item).protectedReason) {
+            if (item.id !== keeperID && await this.referenceReason(item)) throw new Error("附件新增笔记引用，请重新扫描。");
+            if (!item.isStoredFileAttachment() || (merge ? this.protection(item).mergeReason : item.id !== keeperID && this.protection(item).protectedReason)) {
               throw new Error("附件新增批注、笔记或权限已变化，请重新扫描。");
             }
           }

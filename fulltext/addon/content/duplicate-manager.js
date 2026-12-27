@@ -26,6 +26,7 @@
   }
   function blockedReason(group, file) {
     if (file.id === keepers.get(group.id)) return "";
+    if (group.files.find(f => f.id === keepers.get(group.id))?.stored === false) return "请选择存储在 Zotero 的保留附件";
     if (mode() === "trash" || !file.annotations) return file.protectedReason;
     const keeper = group.files.find(f => f.id === keepers.get(group.id));
     return file.mergeReason || (keeper?.mergeReason ? `保留附件不支持合并：${keeper.mergeReason}` : "");
@@ -166,16 +167,38 @@
     if (!groups.length) $("groups").append(create("p", "没有可显示的同条目重复组。请扫描，并查看上方扫描范围及跳过信息。"));
     selection();
   }
+  function missingFiles(rows) {
+    const box = $("missing-files");
+    box.replaceChildren();
+    $("missing-panel").hidden = !rows.length;
+    $("missing-summary").textContent = "本机缺失 " + rows.length + " 份 PDF · 可同步恢复 " + rows.filter(r => r.stored).length + " 份";
+    for (const row of rows) {
+      const entry = create("div", row.title + " · " + row.key + (row.stored ? " " : " · 链接文件，请核对原路径 "));
+      entry.append(button("定位", () => api.locate(row.parentID)));
+      if (row.stored) entry.append(button("从 Zotero 恢复", async () => {
+        if (busy || !window.confirm("从 Zotero 文件同步恢复 " + row.key + "？只下载原附件，不请求聚联。恢复后清除勾选，请重新扫描。")) return;
+        busy = true; selection();
+        try {
+          await api.recoverFile(row.id);
+          groups = []; keepers.clear(); selected.clear(); missingFiles([]); $("coverage").textContent = "";
+          feedback("已核实原附件恢复。请重新扫描后再处理副本。");
+        } finally { busy = false; render(); }
+      }));
+      box.append(entry);
+    }
+  }
   async function scan() {
     if (busy) return;
     busy = true; groups = []; keepers.clear(); selected.clear(); render();
     $("notes-panel").hidden = true; $("notes-panel").replaceChildren();
     $("cancel").disabled = false; $("coverage").textContent = "";
-    feedback("正在读取条目…");
+    missingFiles([]); feedback("正在读取条目…");
     try {
       const result = await api.scan($("scope").value, text => feedback(text));
       groups = result.groups;
-      for (const group of groups) keepers.set(group.id, (group.files.find(file => file.annotations || file.notes) || group.files[0]).id);
+      busy = false;
+      missingFiles(result.missing || []);
+      for (const group of groups) keepers.set(group.id, (group.files.find(file => file.stored !== false && (file.annotations || file.notes)) || group.files.find(file => file.stored !== false) || group.files[0]).id);
       feedback(`扫描完成：${result.checked} 个条目，${groups.length} 组内容相同的 PDF。尚未修改附件。`);
       $("coverage").textContent = result.skipped.length ? `跳过 ${result.skipped.length} 项（未纳入去重）：\n${result.skipped.join("\n")}` : "未报告本地文件读取错误。未下载云端缺失文件。";
     } catch (error) { feedback(String(error.message || error), true); }

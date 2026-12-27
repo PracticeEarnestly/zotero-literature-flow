@@ -10,10 +10,15 @@ import time
 
 
 def exchange(folder, request, wait=22):
-    snapshot = json.loads((folder / 'center.json').read_text())
-    if snapshot['account'] != request.get('account') or not re.fullmatch(r'user:[0-9]+', snapshot['account']):
-        return {'error': '请核对两端 Zotero 账号'}
     beat = json.loads((folder / 'heartbeat.json').read_text())
+    if beat['account'] != request.get('account') or not re.fullmatch(r'user:[0-9]+', beat['account']):
+        return {'error': '请核对两端 Zotero 账号'}
+    if 'action' not in request and beat.get('revision') and beat['revision'] == request.get('revision'):
+        return dict(unchanged=True, account=beat['account'], revision=beat['revision'],
+                    at=beat['at'], busy=beat.get('busy', False))
+    snapshot = json.loads((folder / 'center.json').read_text())
+    if snapshot.get('revision') != beat.get('revision'):
+        return {'error': '队列正在更新，请刷新重试'}
     if beat['account'] != snapshot['account']:
         return {'error': '执行端账号已改变'}
     snapshot.update(at=beat['at'], busy=beat.get('busy', False))
@@ -25,9 +30,10 @@ def exchange(folder, request, wait=22):
     if any(abs(now - stamp) > 30000 for stamp in (snapshot['at'], request['at'])):
         return {'error': 'P520 状态已过期，请确认 Zotero 正在运行'}
     tokens = request['tokens']
-    if (request['action'] not in ('cancel', 'retry', 'refresh', 'archive')
+    if (request['action'] not in ('cancel', 'retry', 'refresh', 'archive', 'restore')
             or not re.fullmatch(r'[a-f0-9-]{36}', request['id'])
             or not isinstance(tokens, list) or not 1 <= len(tokens) <= 5000
+            or len(set(tokens)) != len(tokens)
             or not set(tokens) <= {r['token'] for r in snapshot['rows']}):
         return {'error': '队列已变化，请刷新后重新选择'}
     with (folder / 'control.lock').open('a') as lock:

@@ -5,9 +5,16 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
   const file=name=>PathUtils.join(dir,name);
   const library=()=>Zotero.Libraries.userLibraryID;
   const owner=()=>scope(library());
-  const finished=s=>['done','completed','cancelled'].includes(s);
+  const finished=s=>['done','completed','cancelled','failed'].includes(s);
   const current=()=>!closed&&engine.state.role==='executor'&&engine.alive;
-  let lastSnapshot='';
+  let lastSnapshot='',revision='',remoteCache=null,cacheEpoch=0;
+  const tokensByTask=new WeakMap();
+  function taskToken(identity,t){
+    const raw=JSON.stringify([identity,t.id,t.generation,t.status,t.reason,!!t.archived,t.attempts]);
+    let cache=tokensByTask.get(t);
+    if(cache?.raw!==raw){cache={raw,value:hash(raw)};tokensByTask.set(t,cache);}
+    return cache.value;
+  }
   const lookup=id=>{try{return Zotero.Items.get?.(id);}catch{return null;}};
   function pdfToken(identity,e){
     return hash(JSON.stringify([identity,e.itemKey,e.state,e.createdAt,e.updatedAt]));
@@ -17,19 +24,24 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
   function collect(){
     const s=engine.state,identity=owner(),module=ft(),rows=[];
     const files=new Map();
+    function title(item,key){
+      try{return item?.getField('title')||key;}catch{return key;}
+    }
     function attachment(item){
+      try{
       if(!files.has(item.id)){
         const pdfs=item.getAttachments().map(lookup).filter(isFilePDF);
         files.set(item.id,!pdfs.length?'missing':pdfs.length>1?'multiple':pdfs[0].fileExistsCached?.()===false?'sync':'attached');
       }
       return files.get(item.id);
+      }catch{return 'unknown';}
     }
     for(const t of s.tasks){
       if(t.scope!==identity)continue;
       const item=lookup(t.itemID);
       const live=!!item&&!item.deleted&&item.key===t.parent&&item.libraryID===library();
-      const token=hash(JSON.stringify([identity,t.id,t.generation,t.status,t.reason,t.archived,t.attempts]));
-      rows.push({pdf:live?attachment(item):null,key:t.parent,title:live?item.getField('title'):t.parent,stage:t.stage,state:t.status,
+      const token=taskToken(identity,t);
+      rows.push({pdf:live?attachment(item):null,key:t.parent,title:live?title(item,t.parent):t.parent,stage:t.stage,state:t.status,
         id:t.id,generation:t.generation,token,available:live,archived:!!t.archived,reason:t.reason,fetchProblem:t.fetchProblem,hold:!!t.holdForPDF&&s.resumePDF===false,attempts:t.attempts,
         history:t.history||[],calls:(t.calls||[]).map(c=>({at:c.at,result:c.result,ms:c.ms}))});
     }
@@ -37,9 +49,10 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
       if(e.libraryID!==library())continue;
       const item=lookup(e.itemID);
       const live=!!item&&!item.deleted&&item.key===e.itemKey&&item.libraryID===library();
-      const token=pdfToken(identity,e);
-      rows.push({pdf:live?attachment(item):null,key:e.itemKey,title:live?item.getField('title'):e.itemKey,id:'pdf/'+e.itemKey,
-        stage:'PDF',token,state:e.state,available:live,archived:s.pdfArchives?.[e.itemKey]===token,
+      const recordToken=pdfToken(identity,e),archived=s.pdfArchives?.[e.itemKey]===recordToken;
+      const token=archived?hash('archived/'+recordToken):recordToken;
+      rows.push({pdf:live?attachment(item):null,key:e.itemKey,title:live?title(item,e.itemKey):e.itemKey,id:'pdf/'+e.itemKey,
+        stage:'PDF',token,state:e.state,available:live,archived,
         reason:e.verification==='review'?'review-pdf-identity':e.state==='failed'?(e.source==='zotero'?'native-missing':e.attachmentID?'pdf-download':'jlss-failed'):e.state,retryAfter:e.retryAfter,history:e.history||[]});
     }
     const recent=rows.flatMap(r=>r.calls||[]).sort((a,b)=>b.at-a.at)[0];
@@ -51,21 +64,26 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
   async function apply(request){
     if(!current()||busy||request.account!==owner()||!Array.isArray(request.tokens)||
       !request.tokens.length||request.tokens.length>5000||Math.abs(Date.now()-request.at)>60000||
-      !Number.isFinite(request.at)||!['cancel','retry','archive','refresh'].includes(request.action))
+      !Number.isFinite(request.at)||!['cancel','retry','archive','restore','refresh'].includes(request.action))
       throw Error('操作已失效或正在处理，请刷新');
     busy=true;
     try{
       const {action}=request,s=engine.state;
       const tokens=new Set(request.tokens),snapshot=collect();
-      const targets=snapshot.rows.filter(r=>tokens.has(r.token)&&!r.archived);
+      const archiving=action==='archive'||action==='restore';
+      const targets=snapshot.rows.filter(r=>tokens.has(r.token)&&r.archived===(action==='restore'));
       if(targets.length!==tokens.size)throw Error('队列已变化，请刷新后重新选择');
-      if(action!=='archive'&&s.paused)throw Error('执行端已暂停');
+      if(!archiving&&s.paused)throw Error('执行端已暂停');
       const pdf=targets.filter(t=>t.stage==='PDF');
-      const ai=targets.filter(t=>t.stage!=='PDF'&&(t.available||action==='archive'||action==='cancel'));
+      const ai=targets.filter(t=>t.stage!=='PDF'&&(t.available||archiving||action==='cancel'));
       let count=0;
-      if(action==='archive'){
-        for(const t of pdf)if(finished(t.state)&&!t.archived){(s.pdfArchives||={})[t.key]=t.token;count++;}
-        count+=await engine.archive(ai.map(t=>t.id),true);
+      if(archiving){
+        for(const t of pdf)if(finished(t.state)){
+          if(action==='restore')delete s.pdfArchives[t.key];
+          else (s.pdfArchives||={})[t.key]=t.token;
+          count++;
+        }
+        count+=await engine.archive(ai.map(t=>t.id),action==='archive',ai);
         if(pdf.length)await engine.save();
       }else{
         if(pdf.length&&ft()?.permitted?.()){
@@ -91,33 +109,45 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
       return count;
     }finally{busy=false;}
   }
+  let publishing=Promise.resolve(),claiming=false;
+  function publish(){
+    const work=publishing.then(async()=>{
+      if(!current())return;
+      const snapshot=collect(),{at,...body}=snapshot;
+      const compressed=JSON.stringify(body);
+      if(lastSnapshot!==compressed||!await IOUtils.exists(file('center.json'))){
+        const next=uuid();
+        await IOUtils.writeUTF8(file('center.json'),JSON.stringify({...snapshot,revision:next}),{tmpPath:file('center.tmp')});
+        lastSnapshot=compressed;revision=next;
+      }
+      if(current())await IOUtils.writeUTF8(file('heartbeat.json'),JSON.stringify({account:snapshot.account,at,busy,revision}),{tmpPath:file('heartbeat.tmp')});
+    });
+    publishing=work.catch(()=>{});
+    return work;
+  }
   async function processClaim(claim){
+    claiming=true;
     try{
       const request=JSON.parse(await IOUtils.readUTF8(claim));
       const reply={id:request.id,ok:false};
       try{reply.count=await apply(request);reply.ok=true;}catch{}
-      await IOUtils.writeUTF8(file('receipt.json'),JSON.stringify(reply),{tmpPath:file('receipt.tmp')});
-    }finally{await IOUtils.remove(claim,{ignoreAbsent:true});}
+      // A successful receipt guarantees that the next refresh sees the result.
+      await publish();
+      if(current())await IOUtils.writeUTF8(file('receipt.json'),JSON.stringify(reply),{tmpPath:file('receipt.tmp')});
+    }finally{
+      try{await IOUtils.remove(claim,{ignoreAbsent:true});}finally{claiming=false;}
+    }
   }
   async function pulse(){
     if(closed||running||!current()||mode!=='publish')return;
     running=true;
     try{
       const inbox=file('control.json'),claim=file('control-claimed.json');
-      if(!busy&&await IOUtils.exists(inbox)){
+      if(!busy&&!claiming&&await IOUtils.exists(inbox)){
         await IOUtils.move(inbox,claim);
         processClaim(claim).catch(()=>Zotero.debug('[Literature Flow] command not confirmed'));
       }
-      if(current()){
-        // Only replace the large file when the queue changes.
-        const snapshot=collect(),{at,...body}=snapshot;
-        const compressed=JSON.stringify(body);
-        if(lastSnapshot!==compressed){
-          await IOUtils.writeUTF8(file('center.json'),JSON.stringify(snapshot),{tmpPath:file('center.tmp')});
-          lastSnapshot=compressed;
-        }
-        await IOUtils.writeUTF8(file('heartbeat.json'),JSON.stringify({account:snapshot.account,at,busy}),{tmpPath:file('heartbeat.tmp')});
-      }
+      await publish();
     }catch{Zotero.debug('[Literature Flow] queue snapshot deferred');}
     finally{running=false;}
   }
@@ -151,9 +181,10 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
     }finally{clearTimeout(timeout);}
   }
   return {
-    async start(){
-      if(!await IOUtils.exists(file('peer.json')))return;
-      mode=JSON.parse(await IOUtils.readUTF8(file('peer.json'))).mode;
+    pairedReader:()=>mode==='read',
+    async start(peer){
+      if(!peer)return;
+      mode=peer.mode;
       if(mode==='publish'){
         // Never replay an operation interrupted by a restart.
         if(current()){
@@ -166,8 +197,13 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
     async list(){
       if(current())return collect();
       if(mode!=='read'||engine.state.role!=='reader-standby')return null;
-      const data=await ssh({account:owner()});
+      const epoch=cacheEpoch,account=owner(),cache=remoteCache?.account===account?remoteCache:null;
+      const result=await ssh({account,revision:cache?.revision});
+      if(closed||engine.state.role!=='reader-standby'||owner()!==account||epoch!==cacheEpoch)throw Error('设备状态已改变，请刷新');
+      if(result.account!==account)throw Error('请核对两端 Zotero 账号');
+      const data=result.unchanged&&cache?.revision&&result.revision===cache.revision?{...cache,at:result.at,busy:result.busy}:result;
       if(data.v!==1||data.account!==owner()||!Array.isArray(data.rows)||!Number.isFinite(data.at))throw Error('请检查 P520 版本和 Zotero 账号');
+      remoteCache=data;
       return {...data,remote:true,localSync:syncTime()};
     },
     async operate(snapshot,action,tokens){
@@ -176,6 +212,7 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
       const request={id:uuid(),account:owner(),at:snapshot.at,tokens,action};
       if(current()&&!snapshot.remote)return apply(request);
       if(!snapshot.remote)throw Error('角色已变化');
+      cacheEpoch++;remoteCache=null;
       const reply=await ssh(request);
       if(reply.pending&&reply.id===request.id)throw Error('P520 正在处理，请等待结果并刷新，勿重复提交');
       if(reply.id!==request.id||!reply.ok)throw Error('队列已变化或操作未确认，请刷新后核对');

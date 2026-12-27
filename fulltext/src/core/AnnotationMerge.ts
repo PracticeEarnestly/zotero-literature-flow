@@ -80,6 +80,7 @@ export class AnnotationMerge {
     return { moved: record.files.length - 1, annotations: 0, recordID: record.id, warning };
   }
   static assertClosed(ids: number[]) {
+    if (Zotero.Sync?.Runner?.syncInProgress) throw new Error("正在同步，请等待同步完成后重新操作。");
     const readers = (Zotero.Reader as any)?._readers;
     // Fail closed when a future Zotero version no longer exposes this reader inventory.
     if (!Array.isArray(readers)) throw new Error("无法确认 PDF 阅读器状态；此 Zotero 版本暂不能合并批注。");

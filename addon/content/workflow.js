@@ -240,7 +240,9 @@ var LiteratureFlow = (() => {
       let state=ft.entry(raw);
       if(!state&&ids.some(id=>!receipts[id])&&!(await primaryPDF(raw))&&ft.canSubmit(raw)&&
           ft.permitted()&&tags.some(tag=>raw.hasTag(tag))){
-        await ft.submit([raw]);
+        const requested=()=>canAcquire()&&ft.permitted()&&!raw.deleted&&raw.key===item.key&&allowed(raw)&&
+          tags.some(tag=>raw.hasTag(tag))&&scope(raw.libraryID)===item.scope;
+        await ft.submit([raw],requested);
         state=ft.entry(raw);
       }
       if(!canAcquire()||!ft.permitted())return;
@@ -371,47 +373,6 @@ var LiteratureFlow = (() => {
     if(pdfPages&&pdfPages!==coverage.total)throw new Error('缓存页数与 PDF 页数不一致，请人工核对');
     return {text,total:coverage.total,pages:coverage.pages,missingCount:coverage.missingCount,missingPages:coverage.missingPages,pdfPages,pdfHash:await pdfDigest(pp),zipHash:await pdfDigest(zp),sourceFilename:typeof source.sourceFilename==='string'?source.sourceFilename.slice(0,200):'',parsedAt:typeof source.parsedAt==='string'?source.parsedAt.slice(0,80):'',pdfModified:ps.lastModified};
   }
-  async function mergeIdenticalPDFs(parent,pdfs,selected,candidates,guard){
-    if(!guard || !guard() || !Zotero.Reader?._readers || Zotero.Sync?.Runner?.syncInProgress)return;
-    const chosen=candidates.find(c=>c.key===selected.key);if(!chosen?.sha256)return;
-    for(const from of pdfs){
-      const candidate=candidates.find(c=>c.key===from.key);
-      if(from.key===selected.key || !candidate?.sha256)continue;
-      const identical=candidate.sha256===chosen.sha256;
-      const accepted=!identical && C.acceptedVersionOf(candidate,chosen,parent.getField('title'),parent.getField('DOI'));
-      if(!identical && !accepted)continue;
-      try{
-        if(!guard() || parent.deleted || from.deleted || selected.deleted || from.parentItemID!==parent.id || selected.parentItemID!==parent.id)continue;
-        if(Zotero.Reader._readers.some(r=>r.itemID===from.id||r.itemID===selected.id))continue;
-        if(!from.isImportedAttachment?.() || !selected.isImportedAttachment?.() || typeof from.getAnnotations!=='function' || typeof Zotero.Items.moveChildItems!=='function')continue;
-        if(identical && (!Zotero.Relations?.replacedItemPredicate || typeof Zotero.URI?.getItemURI!=='function' || typeof selected.getRelationsByPredicate!=='function' || selected.getRelationsByPredicate(Zotero.Relations.replacedItemPredicate).length))continue;
-        if(from.getNote?.() || from.getTags?.().length || Object.keys(from.getRelations?.()||{}).length)continue;
-        const notes=await Zotero.Items.getAsync(parent.getNotes(true));if(notes.some(n=>n?.getNote?.().includes(from.key)))continue;
-        const annotations=from.getAnnotations(true);if(annotations.some(a=>a.annotationIsExternal || typeof a.toJSON!=='function'))continue;
-        if(typeof Zotero.DB.valueQueryAsync!=='function' || await Zotero.DB.valueQueryAsync('SELECT COUNT(*) FROM itemNotes WHERE note LIKE ?', ['%'+from.key+'%']))continue;
-        const other=await Zotero.Items.getAsync(parent.getAttachments());if(other.some(a=>a.id!==from.id && (a.getField?.('title')||'').includes(from.key)))continue;
-        if(accepted){
-          if(annotations.length || typeof from.hasEmbeddedAnnotations!=='function' || await from.hasEmbeddedAnnotations())continue;
-        }
-        const backup=PathUtils.join(dir,'pdf-backups',uuid());await IOUtils.makeDirectory(backup,{ignoreExisting:false,permissions:0o700});
-        const backupFile=PathUtils.join(backup,'original.pdf'),snapshot=JSON.stringify(annotations.map(a=>a.toJSON()));
-        await IOUtils.copy(candidate.path,backupFile,{noOverwrite:true});
-        if(await pdfDigest(backupFile)!==candidate.sha256)throw new Error('PDF backup verification failed');
-        await atomic(PathUtils.join(backup,'manifest.json'),{parent:parent.key,source:from.key,target:selected.key,kind:identical?'identical':'accepted-version',sha256:candidate.sha256,annotations:JSON.parse(snapshot),at:new Date().toISOString()});
-        if(!guard() || Zotero.Sync?.Runner?.syncInProgress || Zotero.Reader._readers.some(r=>r.itemID===from.id||r.itemID===selected.id))continue;
-        if(await pdfDigest(candidate.path)!==candidate.sha256 || await pdfDigest(chosen.path)!==chosen.sha256)continue;
-        await Zotero.DB.executeTransaction(async()=>{
-          if(!guard() || from.deleted || selected.deleted || from.parentItemID!==parent.id || selected.parentItemID!==parent.id || JSON.stringify(from.getAnnotations(true).map(a=>a.toJSON()))!==snapshot)throw new Error('PDF or annotations changed during merge');
-          if(identical){
-            await Zotero.Items.moveChildItems(from,selected,{includeTrashed:true});
-            if(annotations.some(a=>a.parentItemID!==selected.id))throw new Error('Annotation transfer failed');
-            selected.addRelation(Zotero.Relations.replacedItemPredicate,Zotero.URI.getItemURI(from));await selected.save();
-          }
-          from.deleted=true;await from.save();
-        });
-      }catch(e){Zotero.debug('[Literature Flow] duplicate PDF cleanup skipped: '+e);}
-    }
-  }
   async function input(item,stage,contract,guard) {
     const parent=await Zotero.Items.getAsync(item.id),atts=await Zotero.Items.getAsync(parent.getAttachments());
     const binding=config.bindings[item.scope+'/'+item.key];
@@ -430,7 +391,7 @@ var LiteratureFlow = (() => {
     if(receipt?.state==='review' && (!receipt.attachmentID||receipt.attachmentID===pdf.id))throw new Error('review-pdf-identity');
     if(receipt&&['downloading','native_search'].includes(receipt.state))throw new Error('waiting-pdf-check');
     if(ft?.available?.()&&ft.checkFile && !await ft.checkFile(path))throw new Error('review-pdf-damaged');
-    if(candidates.length && guard)await mergeIdenticalPDFs(parent,pdfs,pdf,candidates,guard);
+    // Reading selects an input only. Attachment changes belong to the explicit, journaled duplicate manager.
     const st=await IOUtils.stat(path);
     if(binding?.markdown) {
       const md=atts.find(a=>a.key===binding.markdown);
@@ -448,6 +409,7 @@ var LiteratureFlow = (() => {
     const source=await (guard?ensureFulltext:fulltextSource)(pdf,path,st);
     if(source.reason)throw new Error(source.reason);
     const text=await IOUtils.readUTF8(source.cache);
+    if(ft?.permitted?.()&&ft.checkIndexed?.(parent,pdf,text,!!guard&&guard())==='review')throw Error('review-pdf-identity');
     return {text,hash:hash(text+'|'+pdf.key+'|'+st.size+'|'+st.lastModified),mode:'PDF_TEXT',complete:!!text.trim(),pdfKey:pdf.key,pdfSelection:autoKey?'automatic':binding?'bound':'single',coverage:source.stats,imagesSent:0};
   }
   function endpoint(base) {
@@ -556,10 +518,16 @@ var LiteratureFlow = (() => {
       readResponse:read,writeResponse:async(id,g,value)=>{const p=responsePath(id,g);await atomic(p,value);return p;},
       findResponse:async(id,g)=>await IOUtils.exists(responsePath(id,g))?responsePath(id,g):null
     },pack,state);
-    engine.state.device ||= uuid();engine.state.repairFrom ||= Date.now();await engine.recover();
+    engine.state.device ||= uuid();engine.state.repairFrom ||= Date.now();
+    const peer=await read(PathUtils.join(dir,'peer.json'));
+    if(peer&&!['publish','read'].includes(peer.mode))throw Error('双机配置无效，请核对 peer.json');
+    if(peer?.mode==='read'&&engine.state.role==='executor'){
+      await engine.controls({role:'reader-standby',paused:true,auto:false});
+    }
+    await engine.recover();
     center=LFCenter({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTimeout,dir,engine,scope,uuid,hash,isFilePDF,
       ft:()=>moduleLink?.module,act:(ids,action,rows)=>api.taskAction(ids,action,rows)});
-    try{await center.start();}catch{Zotero.debug('[Literature Flow] peer disabled');}
+    await center.start(peer);
     if(engine.state.role!=='disabled')registerObserver();
     registerMenus();
     if(engine.canRun()){await reconcileRequests();if(engine.state.auto){await reconcileAuto();await reconcilePDFs();}}
@@ -737,6 +705,20 @@ var LiteratureFlow = (() => {
     operate:(snapshot,action,tokens)=>center.operate(snapshot,action,tokens),
     locatePaper:key=>center.locate(key),
     async settings(){return {config:{...config,bindings:undefined},role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,contract:pack.id};},
+    async openStage(key,level){
+      if(!C.stages.includes(level))throw Error('无效的阅读级别');
+      const raw=await Zotero.Items.getByLibraryAndKeyAsync(Zotero.Libraries.userLibraryID,key);
+      if(!raw||raw.deleted||raw.key!==key)throw Error('本机尚无此文献，请先同步 Zotero');
+      const item=await get(raw.id);
+      if(!item||item.scope!==scope(Zotero.Libraries.userLibraryID))throw Error('请核对本机资料库');
+      const stage=C.inspect(item,pack,engine.state.tasks)[level];
+      if(stage.state!=='complete'||!stage.note?.id)throw Error('本机尚无可确认的 '+level+' 笔记，请同步或检查历史版本');
+      const pane=Zotero.getActiveZoteroPane?.()||Zotero.getMainWindow().ZoteroPane;
+      if(typeof pane.openNote==='function')await pane.openNote(stage.note.id,{openInWindow:false});
+      else if(typeof pane.openNoteWindow==='function')await pane.openNoteWindow(stage.note.id);
+      else throw Error('当前 Zotero 版本不支持打开笔记');
+      Zotero.getMainWindow().focus?.();
+    },
     async openL1(args){
       const items=await selected(args,false);
       if(items.length!==1)return items.length;
@@ -835,7 +817,7 @@ var LiteratureFlow = (() => {
         tasks.push({...Object.fromEntries(['id','scope','parent','stage','status','reason','mode','revision','attempts','archived','calls','nextAt'].map(k=>[k,t[k]])),canRevalidate:(t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed')&&!!t.response,title:(typeof p?.getField==='function'&&p.getField('title'))||t.parent});
       }
       const fulltext=isReader()&&moduleLink?.module?.available()?{reader:true,message:'阅读端 · 找全文请求通过 Zotero 同步交给 P520。'}:moduleLink?.module?.permitted()?moduleLink.module.status():{message:moduleLink?.message||'全文模块未启用'};
-      return {fulltext,autoFetch:!!engine.state.fetchFrom,resumePDF:engine.state.resumePDF!==false,role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,baselineCount:Object.keys(engine.state.baseline).length,lastAudit:engine.state.lastAudit,service:engine.state.service,connectionReady:!!config.baseURL.trim()&&!!config.model.trim(),contract:pack.id,reviveCancelledOnPDF:engine.state.reviveCancelledOnPDF!==false,tasks};
+      return {pairedReader:center.pairedReader(),fulltext,autoFetch:!!engine.state.fetchFrom,resumePDF:engine.state.resumePDF!==false,role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,baselineCount:Object.keys(engine.state.baseline).length,lastAudit:engine.state.lastAudit,service:engine.state.service,connectionReady:!!config.baseURL.trim()&&!!config.model.trim(),contract:pack.id,reviveCancelledOnPDF:engine.state.reviveCancelledOnPDF!==false,tasks};
     },
     async consolidate(args,recursive,options={}){
       if(engine.state.role!=='executor')throw new Error('请在执行设备上整合笔记');
@@ -925,6 +907,7 @@ var LiteratureFlow = (() => {
       return {config:{...config,bindings:undefined},role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,contract:pack.id,items:report,tasks:engine.state.tasks.map(({id,parent,stage,status,reason,mode,revision,attempts})=>({id,parent,stage,status,reason,mode,revision,attempts}))};
     },
     async configure(values,token){
+      if(values.role==='executor'&&center.pairedReader())throw Error('本机已配对 P520，请先解除阅读端配对');
       automationEpoch++;
       if(!['executor','reader-standby','disabled'].includes(values.role))throw new Error('无效角色');
       if(values.baseURL)endpoint(values.baseURL);
@@ -939,6 +922,7 @@ var LiteratureFlow = (() => {
     async resume(){automationEpoch++;if(engine.state.role!=='executor')throw new Error('只有 executor 可以执行');await engine.controls({paused:false});await syncModule();await reconcileRequests();await reconcileAuto(true);await reconcilePDFs();},
     async pause(){automationEpoch++;await engine.controls({paused:true});for(const c of controllers)c.abort();await syncModule();},
     async startAutomation({activateExecutor=false}={}){
+      if(center.pairedReader())throw Error('本机已配对 P520，请先解除阅读端配对');
       const epoch=++automationEpoch;
       if(!config.baseURL.trim()||!config.model.trim())throw new Error('请先填写并保存模型服务地址和模型名称');
       endpoint(config.baseURL);
@@ -1039,5 +1023,6 @@ var LiteratureFlow = (() => {
     async importConfig(win){const path=await picker(win,false);if(!path)return;const v=await read(path);if(v?.schema!==1 || typeof v.model!=='string')throw new Error('配置格式无效');automationEpoch++;await engine.controls({role:'reader-standby',paused:true,auto:false});await syncModule();config.model=v.model;config.baseURL='';config.bindings={};config.allowedGroups=[];config.excludedTags=[];config.excludedCollectionKeys=[];await setKey('');saveConfig();},
     async exportReport(win,args,recursive){const path=await picker(win,true);if(path){const r=await api.view(args,recursive);delete r.config;await atomic(path,r);}}
   };
-  return {startup,shutdown,canAcquire,isReader,findFulltext,checkPDFRequests};
+  const mayAutoAcquire=item=>canAcquire()&&allowed(item)&&!autoExclusion(item,item.getTags().map(v=>v.tag))&&!pendingPDF(item).length;
+  return {startup,shutdown,canAcquire,isReader,findFulltext,checkPDFRequests,mayAutoAcquire};
 })();

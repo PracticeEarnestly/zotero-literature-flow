@@ -66,6 +66,18 @@ export class FullTextFlowAddon {
     return !result.skipped;
   }
   record(item: any) { return QueueStore.find(item.key,item.libraryID); }
+  checkIndexed(item:any, attachment:any, text:string, update:boolean) {
+    const entry=this.record(item);
+    if (!entry || entry.state!=="done" || entry.verification!=="inconclusive"
+        || entry.attachmentID!==attachment.id) return;
+    const result=PdfVerifier.verifyText(text, {...entry,title:item.getField("title")||entry.title,
+      doi:item.getField("DOI")||entry.doi});
+    if (update && this.permitted() && result.status!=="inconclusive") {
+      QueueStore.patch(item.key,item.libraryID,{state:result.status==="review"?"review":"done",
+        verification:result.status,verificationReason:result.reason});
+    }
+    return result.status;
+  }
   async checkFile(path: string) {
     // Local PDFs can be smaller than the provider's download threshold.
     try {

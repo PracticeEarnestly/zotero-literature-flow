@@ -20,6 +20,16 @@ class TestBridge(unittest.TestCase):
     def write(self, filename, data):
         (self.folder / (filename + '.json')).write_text(json.dumps(data))
 
+    def test_client_cache_bound_to_account_and_revision(self):
+        self.write('heartbeat', dict(account='user:2', revision='new', at=self.req['at']))
+        self.assertIn('error', exchange(self.folder, {'account': 'user:1', 'revision': 'new'}))
+        self.assertIn('error', exchange(self.folder, {'account': 'user:2', 'revision': 'old'}))
+        self.write('center', dict(account='user:2', revision='new', rows=[{'token':'example'}]))
+        result = exchange(self.folder, {'account': 'user:2', 'revision': 'new'})
+        self.assertTrue(result['unchanged'])
+        self.assertNotIn('rows', result)
+        self.assertIn('rows', exchange(self.folder, {'account': 'user:2', 'revision': 'old'}))
+
     def test_read(self):
         value = exchange(self.folder, {'account': 'user:2'})
         self.assertEqual(value['at'], self.req['at'])

@@ -52,10 +52,11 @@ export type QueueEntry = {
 
 export class QueueStore {
   static load(): QueueEntry[] {
-    const raw = String(Zotero.Prefs.get(`${PREF_PREFIX}.queue`) || "[]");
+    const raw = String(Zotero.Prefs.get(`${PREF_PREFIX}.queue`) ?? "[]");
     try {
       const value = JSON.parse(raw);
-      if (!Array.isArray(value)) return [];
+      if (!Array.isArray(value) || value.some(e => !e || !e.itemKey || !e.libraryID || !e.state))
+        throw new Error("invalid snapshot");
       return value.map((e: any) => ({
         source: null,
         doi: "",
@@ -67,11 +68,12 @@ export class QueueStore {
       }));
     }
     catch (_) {
-      return [];
+      throw new Error("全文队列数据损坏，已停止处理并保留原始记录。请先备份配置。");
     }
   }
 
   static save(entries: QueueEntry[]) {
+    this.load(); // Never overwrite malformed profile data with a new queue.
     for (const entry of entries) {
       const events=entry.history ||= [];
       if (events[events.length-1]?.state!==entry.state) {

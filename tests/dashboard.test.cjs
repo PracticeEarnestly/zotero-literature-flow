@@ -1,0 +1,52 @@
+const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+class Node{
+  constructor(){this.children=[];this.value='';this.textContent='';this.attrs={};this.classList={toggle(){},add(){}};}
+  appendChild(child){this.children.push(child);}
+  replaceChildren(n){this.children=n?.children||[];}
+  setAttribute(k,v){this.attrs[k]=v;}
+  addEventListener(){}
+  click(){if(!this.disabled)return this.onclick?.();}
+}
+async function board(){
+  const controls=new Map([...fs.readFileSync('addon/content/panel.xhtml','utf8').matchAll(/\bid="([^"]+)"/g)].map(m=>[m[1],new Node()]));
+  const $=id=>controls.get(id),calls=[],messages=[];
+  const rows=[['one','PDF','failed'],['one','L1','completed'],['one','L2','waiting'],['two','PDF','done'],['three','L1','failed'],['four','PDF','cancelled']].map(([key,stage,state],i)=>({key,stage,state,token:'token'+i,title:key,available:true,archived:key==='four',reason:state==='waiting'?'waiting-pdf':state}));
+  const value={at:Date.now(),rows,account:'user:1',batchLimit:10};
+  const api={dashboard:async()=>value,operate:async(d,a,t)=>{calls.push([a,...t]);return t.length;}};
+  vm.runInNewContext(fs.readFileSync('addon/content/dashboard.js','utf8'),{api,$,make:()=>new Node(),document:{createDocumentFragment:()=>new Node(),addEventListener(){}},window:{addEventListener(){}},setInterval(){},initialAction:'overview',latest:{items:[]},taskLabels:{},reasonLabels:{},message:m=>messages.push(m),confirm:()=>true,refreshQueue:async()=>{}});
+  await new Promise(resolve=>setImmediate(resolve));
+  return {$,calls,value,api,messages,check:()=>{$('boardCheck').checked=true;$('boardCheck').onchange();},
+    choose:(which,text)=>$(which).children.find(node=>node.textContent.startsWith(text)).click()};
+}
+test('a paper with active and finished stages is not counted as finished',async()=>{
+  const {$,choose}=await board();
+  assert.equal($('boardRows').children.length,2);
+  choose('boardFilters','已结束');assert.equal($('boardRows').children.length,1);
+  choose('boardStages','L1');assert.equal($('boardRows').children.length,1);
+});
+test('stage and status filters only send matching targets, archived failures can be restored',async()=>{
+  const {$,calls,check,choose}=await board();
+  choose('boardStages','PDF');choose('boardFilters','失败');check();
+  assert($('boardCancel').hidden);await $('boardArchive').click();
+  assert.deepEqual(calls,[['archive','token0']]);
+  choose('boardFilters','已归档');check();await $('boardRestore').click();
+  assert.deepEqual(calls[1],['restore','token5']);
+  choose('boardStages','L1');choose('boardFilters','失败');check();await $('boardCancel').click();
+  assert.deepEqual(calls[2],['cancel','token4']);
+});
+test('a changed paper loses selection and offline mode blocks actions',async()=>{
+ const {$,check,value,calls,api}=await board();check();
+ value.rows[0].token='changed';await $('reloadBoard').click();
+ assert($('boardCount').textContent.includes('已选 1'));
+ api.dashboard=async()=>{throw Error('P520 未连接');};
+ await $('reloadBoard').click();await $('boardRetry').click();assert.equal(calls.length,0);
+ api.dashboard=async()=>{throw Error('账号变化');};await $('reloadBoard').click();
+ assert.equal($('boardRows').children.length,0);
+});
+test('search clears hidden selections and retry all skips out-of-scope stages',async()=>{
+ const {$,calls,check}=await board();check();
+ $('boardQuery').value='three';$('boardQuery').oninput();
+ assert($('boardCount').textContent.includes('已选 0'));
+ $('retryAll').click();await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(calls,[['retry','token4']]);
+});

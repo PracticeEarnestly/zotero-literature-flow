@@ -51,6 +51,16 @@ test('right-click L1 reading opens the existing note without inference or writes
  await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();const before=r.saves,requests=r.requests;
  await menu.onCommand(null,{items:[r.parent]});assert.equal(r.openedNotes.length,1);assert.equal(r.openedNotes[0].id,r.parent.notes[0]);assert.equal(r.openedNotes[0].options.openInWindow,false);assert.equal(r.saves,before);assert.equal(r.requests,requests);
 });
+test('board opens a local stage only when confirmed and never requests inference',async()=>{
+ const r=runtime();await r.start();await r.configure();const api=r.args.api;
+ r.Zotero.Items.getByLibraryAndKeyAsync=async()=>r.parent;
+ await api.action(r.args,false,'fill',1);await r.tick();
+ const count=r.requests;await api.openStage(r.parent.key,'L1');
+ assert.equal(r.openedNotes[0].id,r.parent.notes[0]);
+ await assert.rejects(api.openStage('WRONGKEY','L1'),/同步/);
+ await assert.rejects(api.openStage(r.parent.key,'L3'),/核|确认/);
+ assert.equal(r.requests,count);assert.equal(r.openedNotes.length,1);
+});
 test('host adapter writes via one short Zotero transaction after persisting response',async()=>{const r=runtime();await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(r.requests,1);assert.equal(r.commits,1);assert(r.files.has('/profile/literature-flow-v1/state.json'));assert([...r.files.keys()].some(k=>k.includes('/responses/')));assert(r.parent.tags.includes('AI:L1'));assert(!r.parent.tags.includes('AI:L3'));await r.context.LiteratureFlow.shutdown();});
 test('host adapter repair without inference and normalized attachment selection',async()=>{const r=runtime();await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();r.parent.tags=[];await r.args.api.action({...r.args,selection:[1,2]},false,'repair',0);assert.equal(r.requests,1);assert.deepEqual(r.parent.tags,['AI:L1']);const view=await r.args.api.view({...r.args,selection:[1,2]},false);assert.equal(view.items.length,1);});
 test('host adapter nested/overlapping collection scope deduplicates parents',async()=>{const r=runtime();await r.start();const view=await r.args.api.view({...r.args,collections:[2,3]},true);assert.equal(view.items.length,1);});
@@ -61,23 +71,23 @@ test('host adapter completes a missing native PDF index before requesting L1',as
  const r=runtime();let complete=false,indexed=0;r.Zotero.Fulltext.getPages=async()=>complete?{indexedPages:10,total:10}:{indexedPages:5,total:10};r.Zotero.Fulltext.indexItems=async(ids,options)=>{assert.deepEqual(plain(ids),[2]);assert.equal(options.complete,true);indexed++;complete=true;};
  await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(indexed,1);assert.equal(r.requests,1);assert.equal(r.commits,1);
 });
-test('identical PDF annotations move to retained attachment with a backup before trashing duplicate',async()=>{
+test('reading identical PDFs never moves annotations or trashes the duplicate',async()=>{
  const r=runtime(),first=r.items.get(2),ann={key:'ANNOT001',parentItemID:4,annotationIsExternal:false,toJSON:()=>({key:'ANNOT001',text:'highlight'})};
  const common={isImportedAttachment:()=>true,getNote:()=>'',getTags:()=>[],getRelations:()=>({}),getRelationsByPredicate:()=>[],addRelation:()=>{},getAnnotations:()=>[],save:async()=>{}};
  Object.assign(first,common);const second={...first,id:4,key:'PDF00002',getAnnotations:()=>[ann]};r.items.set(4,second);r.parent.getAttachments=()=>[2,4];r.Zotero.Reader={_readers:[]};r.Zotero.Relations={replacedItemPredicate:'replaces'};r.Zotero.URI={getItemURI:()=> 'zotero://item'};r.Zotero.DB.valueQueryAsync=async()=>0;let moved=0;
  r.Zotero.Items.moveChildItems=async(from,to,opts)=>{assert.equal(from,second);assert.equal(to,first);assert.equal(opts.includeTrashed,true);assert([...r.files.keys()].some(k=>k.endsWith('/manifest.json')));ann.parentItemID=to.id;moved++;};
  await r.start();await r.configure();await r.args.api.view(r.args,false);assert.equal(moved,0);assert.equal(second.deleted,false);
- await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(moved,1);assert.equal(second.deleted,true);assert.equal(r.requests,1);assert([...r.files.keys()].some(k=>k.endsWith('/original.pdf')));
+ await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(moved,0);assert.equal(ann.parentItemID,4);assert.equal(second.deleted,false);assert.equal(r.requests,1);assert(![...r.files.keys()].some(k=>k.endsWith('/original.pdf')));
 });
 test('identical PDF cleanup skips an attachment with an open reader',async()=>{
  const r=runtime(),first=r.items.get(2),common={isImportedAttachment:()=>true,getNote:()=>'',getTags:()=>[],getRelations:()=>({}),getRelationsByPredicate:()=>[],addRelation:()=>{},getAnnotations:()=>[],save:async()=>{}};
  Object.assign(first,common);const second={...first,id:4,key:'PDF00002'};r.items.set(4,second);r.parent.getAttachments=()=>[2,4];r.Zotero.Reader={_readers:[{itemID:4}]};let moved=0;r.Zotero.Items.moveChildItems=async()=>moved++;
  await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(moved,0);assert.equal(second.deleted,false);assert.equal(r.requests,1);
 });
-test('identical PDF is retained when backup verification fails',async()=>{
+test('automatic reading does not create redundant PDF backups',async()=>{
  const r=runtime(),first=r.items.get(2),common={isImportedAttachment:()=>true,getNote:()=>'',getTags:()=>[],getRelations:()=>({}),getRelationsByPredicate:()=>[],addRelation:()=>{},getAnnotations:()=>[],save:async()=>{}};
  Object.assign(first,common);const second={...first,id:4,key:'PDF00002'};r.items.set(4,second);r.parent.getAttachments=()=>[2,4];r.Zotero.Reader={_readers:[]};r.Zotero.Relations={replacedItemPredicate:'replaces'};r.Zotero.URI={getItemURI:()=> 'zotero://item'};r.Zotero.DB.valueQueryAsync=async()=>0;let moved=0;r.Zotero.Items.moveChildItems=async()=>moved++;
- r.context.IOUtils.copy=async(a,b)=>r.files.set(b,'corrupt');await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(moved,0);assert.equal(second.deleted,false);assert.equal(r.requests,1);
+ let copies=0;r.context.IOUtils.copy=async()=>copies++;await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(moved,0);assert.equal(copies,0);assert.equal(second.deleted,false);assert.equal(r.requests,1);
 });
 test('published PDF is selected over accepted article while both files remain intact',async()=>{
  const r=runtime(),first=r.items.get(2),title='Inflammasome activation in ankylosing spondylitis is associated with gut dysbiosis';
@@ -88,14 +98,14 @@ test('published PDF is selected over accepted article while both files remain in
  await r.start();await r.configure();const v=await r.args.api.view(r.args,false);assert.equal(v.items[0].input.pdfKey,'PDF00001');assert.equal(v.items[0].input.pdfSelection,'automatic');
  await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(r.requests,1);assert.equal(second.deleted,false);
 });
-for(const annotated of [false,true])test(`accepted version cleanup ${annotated?'preserves annotations':'backs up unannotated manuscript'}`,async()=>{
+for(const annotated of [false,true])test(`reading retains accepted version ${annotated?'with annotations':'without annotations'}`,async()=>{
  const r=runtime(),first=r.items.get(2),title='Inflammasome activation in ankylosing spondylitis is associated with gut dysbiosis';
  const ann={annotationIsExternal:false,toJSON:()=>({key:'ANNOT001'})},common={isImportedAttachment:()=>true,getNote:()=>'',getTags:()=>[],getRelations:()=>({}),getAnnotations:()=>[],save:async()=>{}};
  Object.assign(first,common);first.getFilePathAsync=async()=>'/pdf/final';const second={...first,id:4,key:'PDF00002',getFilePathAsync:async()=>'/pdf/accepted',getAnnotations:()=>annotated?[ann]:[],hasEmbeddedAnnotations:async()=>false};
  r.items.set(4,second);r.parent.getAttachments=()=>[2,4];r.parent.getField=k=>({title,DOI:'10.1002/art.41644',extra:'rate: 2'}[k]||'');r.files.set('/pdf/final','final');r.files.set('/pdf/accepted','accepted');r.files.set('/text/2',title+' DOI 10.1002/art.41644');r.files.set('/text/4','Accepted Article '+title);
  r.Zotero.Fulltext.getItemCacheFile=p=>({path:'/text/'+p.id});r.Zotero.Reader={_readers:[]};r.Zotero.Items.moveChildItems=async()=>{throw Error('different versions must not move annotations');};r.Zotero.DB.valueQueryAsync=async()=>0;
- await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(second.deleted,!annotated);assert.equal(r.requests,1);
- if(!annotated)assert([...r.files.keys()].some(k=>k.endsWith('/original.pdf')));
+ await r.start();await r.configure();await r.args.api.action(r.args,false,'fill',1);await r.tick();assert.equal(second.deleted,false);assert.equal(r.requests,1);
+ assert(![...r.files.keys()].some(k=>k.endsWith('/original.pdf')));
 });
 test('host adapter corrupt state fails closed and preserves original bytes',async()=>{const r=runtime();const p='/profile/literature-flow-v1/state.json';r.files.set(p,'corrupt');await assert.rejects(()=>r.start(),/corrupt-local-state/);assert.equal(r.files.get(p),'corrupt');assert.equal(r.saves,0);});
 
@@ -490,11 +500,28 @@ test('supplement alone and mismatch never enter inference',async()=>{
  const a=runtime(link);await a.start();await a.configure();await a.args.api.action(a.args,false,'fill',1);await a.tick();
  assert.equal((await a.args.api.queue()).tasks[0].reason,'review-pdf-identity');assert.equal(a.requests,0);
 });
+test('a delayed PDF index can still stop inference before a mismatched paper is sent',async()=>{
+ const checks=[];
+ const link={sync:async()=>{},module:{permitted:()=>true,status:()=>({}),record:()=>({state:'done',attachmentID:2,verification:'inconclusive'}),
+ checkIndexed:(parent,pdf,text,update)=>{checks.push(update);return 'review';}}};
+ const r=runtime(link);await r.start();await r.configure();const api=r.args.api;
+ await api.view(r.args,false);assert.equal(checks[0],false);
+ await api.action(r.args,false,'fill',1);await r.tick();
+ assert.equal(checks.at(-1),true);assert.equal(r.requests,0);
+ assert.equal((await api.queue()).tasks[0].reason,'review-pdf-identity');
+});
 test('restore uses the original managed attachment only and never overwrites a local file',async()=>{
  const r=runtime();await r.start();let downloads=0;const path='/attachment/paper.pdf';
  r.items.get(2).isImportedAttachment=()=>true;r.Zotero.Sync={Runner:{downloadFile:async p=>{downloads++;assert.equal(p.id,2);r.files.set(path,'pdf');}}};
  await assert.rejects(r.args.api.restorePDF(r.args),/已经存在/);r.files.delete(path);
  await r.args.api.restorePDF(r.args);assert.equal(downloads,1);assert.equal(r.requests,0);
+});
+test('paired reader cannot silently become another executor',async()=>{
+ const r=runtime();r.files.set('/profile/literature-flow-v1/peer.json','{"mode":"read"}');
+ await r.start();const api=r.args.api;assert((await api.queue()).pairedReader);
+ await assert.rejects(r.configure(),/配对/);
+ await assert.rejects(api.startAutomation({activateExecutor:true}),/配对/);
+ assert.equal((await api.queue()).role,'reader-standby');assert.equal(r.requests,0);
 });
 test('dashboard filters private material, rejects stale actions, and archives without deleting',async()=>{
  const {r,api}=await freshPaper();await r.tick();const d=await api.dashboard(),token=d.rows[0].token;
@@ -504,5 +531,8 @@ test('dashboard filters private material, rejects stale actions, and archives wi
  assert.equal(await api.operate(d,'cancel',[token]),1);
  await assert.rejects(api.operate(d,'cancel',[token]),/队列已变化/);
  const current=await api.dashboard();assert.equal(await api.operate(current,'archive',[current.rows[0].token]),1);
- assert((await api.dashboard()).rows[0].archived);assert.equal(r.parent.deleted,false);
+ const archived=await api.dashboard();assert(archived.rows[0].archived);assert.equal(r.parent.deleted,false);
+ assert.equal(await api.operate(archived,'restore',[archived.rows[0].token]),1);
+ assert(!(await api.dashboard()).rows[0].archived);
+ assert.equal((await api.dashboard()).rows[0].state,'cancelled');
 });

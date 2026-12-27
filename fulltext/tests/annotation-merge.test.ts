@@ -56,7 +56,7 @@ function setup() {
       Libraries: { get: () => ({ hasTrash: true }) },
       Items: { getAsync: async (ids: any) => Array.isArray(ids) ? ids.map(id => items.get(id)) : items.get(ids),
         trash: async (ids: number[]) => { flags.trash++; for (const id of ids) { const item = items.get(id); item.deleted = true; await item.save(); } if (flags.failTrash) throw new Error("trash failed"); } },
-      DB: { executeTransaction: async (fn: any) => {
+      DB: { valueQueryAsync: async () => flags.referenced, executeTransaction: async (fn: any) => {
         const before = new Map([...db].map(([id, state]) => [id, clone(state)]));
         try { await transactionHook?.(); return await fn(); }
         catch (error) { db.clear(); for (const [id, state] of before) db.set(id, state); throw error; }
@@ -85,6 +85,25 @@ function setup() {
     run: async () => { const { groups } = await scanner.scan([p]); return scanner.trash(groups[0].id, 11, [12], "合并批注并清理", true); },
     restore: async () => scanner.restore("12345678-1234-1234-1234-123456789abc", 1, "恢复合并") };
 }
+
+test("a sync starting before commit blocks trash and rollback keeps all annotations", async () => {
+  const e = setup();
+  e.hook(() => { e.Zotero.Sync = { Runner: { syncInProgress: true } }; });
+  await assert.rejects(e.run(), /同步/);
+  assert.equal(e.source.deleted, false); assert.equal(e.a.parentID, e.source.id);
+});
+
+test("attachment tags, relations and late note references prevent silent data loss", async () => {
+  for (const change of [
+    (e: any) => { e.source.getTags = () => [{ tag: "keep" }]; },
+    (e: any) => { e.source.getRelations = () => ({ related: ["linked"] }); },
+    (e: any) => { e.hook(() => { e.flags.referenced = 1; }); }
+  ]) {
+    const e = setup(); change(e);
+    await assert.rejects(e.run(), /标签|引用/);
+    assert.equal(e.flags.trash, 0); assert.equal(e.flags.saves, 0);
+  }
+});
 
 test("merge preserves keys, comments, tags, positions and both identical annotations; restore returns originals", async () => {
   const e = setup(); const contents = [e.a, e.b, e.original].map(item => e.Merge.content(item));

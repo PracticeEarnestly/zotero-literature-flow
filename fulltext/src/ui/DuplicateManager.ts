@@ -19,6 +19,7 @@ export class DuplicateManager {
           : await Zotero.Items.getAll(libraryID, true, false);
         return parents.filter((item: any) => item.libraryID === libraryID);
       }, progress),
+      recoverFile: (id: number) => scanner.recoverFile(id),
       cancel: () => scanner.cancel(),
       beginBatch: () => scanner.beginBatch(),
       notes: (group: string) => scanner.notes(group),

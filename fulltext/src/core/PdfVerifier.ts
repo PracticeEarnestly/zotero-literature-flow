@@ -40,7 +40,7 @@ export class PdfVerifier {
     }
   }
 
-  private static verifyText(text: string, entry: QueueEntry): VerificationResult {
+  static verifyText(text: string, entry: QueueEntry): VerificationResult {
     if (!text.trim()) {
       return {
         status: "inconclusive",
@@ -48,10 +48,14 @@ export class PdfVerifier {
       };
     }
 
+    // Ignore citations in the bibliography when deciding article identity.
+    text = text.slice(0, 14000).split(/\n\s*(?:references|bibliography|literature cited|参考文献)\s*\n/i, 1)[0];
     const doi = normalizeDOI(entry.doi || (entry.queryType === "doi" ? entry.queryText : ""));
     if (doi) {
-      const compact = text.toLowerCase().replace(/\s+/g, "");
-      if (compact.includes(doi.toLowerCase().replace(/\s+/g, ""))) {
+      const compact = text.toLowerCase().replace(/\s*([/.])\s*/g, "$1");
+      const target = doi.toLowerCase().replace(/\s+/g, "");
+      const pos = compact.indexOf(target);
+      if (pos >= 0 && !/[a-z0-9_/-]/.test(compact.charAt(pos+target.length))) {
         return { status: "verified", reason: "PDF 正文中检测到与 Zotero 条目一致的 DOI。" };
       }
     }

@@ -25,6 +25,7 @@ function synchronizeFulltext(){
     ft.available=()=>lfScope===scope&&fulltext===ft&&!Zotero.FullTextFlow&&
       (reader?scope.LiteratureFlow.isReader():scope.LiteratureFlow.canAcquire());
     ft.permitted=()=>!reader&&ft.available();
+    ft.watcher.allowed=item=>ft.permitted()&&scope.LiteratureFlow.mayAutoAcquire(item);
     ft.menus.findFulltext=(win,items)=>scope.LiteratureFlow.findFulltext(win,items);
     if(!ft.available()){fulltext=null;scope.acquisition.message='全文模块在执行端恢复队列后启用。';return;}
     await ft.hooks.onStartup();

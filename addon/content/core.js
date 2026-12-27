@@ -263,6 +263,7 @@ var LFCore = (() => {
     serial(fn) { const next = this.chain.then(fn); this.chain = next.catch(() => {}); return next; }
     save() {
       for(const t of this.state.tasks){
+        if(t.archived&&!['completed','cancelled','failed'].includes(t.status))t.archived=false;
         const last=t.history?.at(-1);
         if(last && last.status===t.status && last.reason===(t.reason||'') && last.generation===t.generation)continue;
         (t.history ||= []).push({at:this.p.now(),status:t.status,reason:t.reason||'',generation:t.generation});
@@ -420,12 +421,13 @@ var LFCore = (() => {
         await this.save();
       });
     }
-    async archive(ids, archived) {
+    async archive(ids, archived, expected) {
       return this.serial(async()=>{
         if(this.state.role!=='executor')throw new Error('请在执行端管理历史记录');
         const selected=new Set(ids);let count=0;
         for(const t of this.state.tasks){
-          if(!selected.has(t.id)||!['completed','cancelled'].includes(t.status)||!!t.archived===archived)continue;
+          if(!selected.has(t.id)||!['completed','cancelled','failed'].includes(t.status)||!!t.archived===archived)continue;
+          if(expected&&!expected.some(r=>r.id===t.id&&r.generation===t.generation&&r.state===t.status&&r.reason===t.reason&&r.archived===!!t.archived))continue;
           t.archived=archived;count++;
         }
         if(count)await this.save();
@@ -575,7 +577,7 @@ var LFCore = (() => {
     async recover() {
       const validatorRevision=1;
       if((this.state.validatorRevision||0)<validatorRevision){
-        for(const t of this.state.tasks)if(t.status==='failed' && /^output-/.test(t.reason||'') && t.response){t.status='queued';t.reason='checking-saved-response';t.cachedOnly=true;t.nextAt=0;}
+        for(const t of this.state.tasks)if(!t.archived && t.status==='failed' && /^output-/.test(t.reason||'') && t.response){t.status='queued';t.reason='checking-saved-response';t.cachedOnly=true;t.nextAt=0;}
         this.state.validatorRevision=validatorRevision;
       }
       for (const t of this.state.tasks) {
