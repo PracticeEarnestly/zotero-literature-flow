@@ -2,13 +2,19 @@
 
 [从旧版迁移](docs/MIGRATION.md) · [双机配置与提醒](docs/WORKFLOW_0120.md) · [重复 PDF 和批注](docs/PDF_SELECTION_AND_DUPLICATES.md)
 
-**0.12.2 预览版**把 PDF、L1、L2、L3 放进同一任务中心。右键文献可检查工作流、恢复附件或找全文。执行端支持为新文献自动找全文，默认关闭。详见[使用与双机配置](docs/WORKFLOW_0120.md)。Mac 阅读端可将请求交给 P520，执行端沿用原有全文获取策略。聚联登录失效时可由执行端通过 Hermes 发送飞书提醒，手机验证后自动继续。0.10.0 起将 FullTextFlow 0.5.3 的全文获取、额度等待和重复 PDF 管理并入 Literature Flow。现有 AI Butler 可保留。详见[历史笔记与全文工作流](docs/FULLTEXT_0100.md)和[上一版工作流](docs/WORKFLOW_092.md)。
+**0.12.3 正式版**把 PDF、L1、L2、L3 放进同一任务中心。右键文献可检查工作流、恢复附件或找全文。执行端支持为新文献自动找全文，默认关闭。详见[使用与双机配置](docs/WORKFLOW_0120.md)。Mac 阅读端可将请求交给 P520，执行端沿用原有全文获取策略。聚联登录失效时可由执行端通过 Hermes 发送飞书提醒，手机验证后自动继续。0.10.0 起将 FullTextFlow 0.5.3 的全文获取、额度等待和重复 PDF 管理并入 Literature Flow。现有 AI Butler 可保留。详见[历史笔记与全文工作流](docs/FULLTEXT_0100.md)和[上一版工作流](docs/WORKFLOW_092.md)。
 
-[0.8.0 附件触发与 OCR 安全](docs/ATTACHMENT_CANCEL_OCR_SAFETY.md) · [0.7.1 附件、远程状态和取消策略](docs/PDF_REMOTE_CANCEL_PLAN.md) · [0.6.2 异常处理与来源校验](docs/PROBLEM_RECOVERY.md) · [0.6.1 PDF 网页链接识别](docs/PDF_WEB_LINKS.md) · [0.6.0 PDF 状态与恢复](docs/PDF_STATUS_DIAGNOSIS.md) · [下载 XPI](dist/zotero-literature-flow-0.12.2.xpi) · [SHA-256](dist/zotero-literature-flow-0.12.2.xpi.sha256) · [0.5.6 右键阅读 L1](docs/READ_L1_CONTEXT.md) · [0.5.5 跨设备手动提交](docs/REMOTE_MANUAL_REQUESTS.md) · [0.5.4 自动排除与右键快捷入口](docs/EXCLUSIONS_AND_CONTEXT_ACTIONS.md) · [0.5.3 输出校验恢复](docs/OUTPUT_VALIDATION_RECOVERY.md) · [0.5.2 任务队列界面优化](docs/TASK_QUEUE_UI.md) · [0.5.1 前置级别识别修复](docs/APPENDED_LEVEL_RECOVERY.md) · [0.5.0 自动 L1 补漏](docs/AUTO_L1_RECONCILIATION.md) · [0.4.9 已保存失败响应恢复](docs/FAILED_RESPONSE_RECOVERY.md) · [0.4.8 自动 L1 队列恢复](docs/AUTO_L1_RECOVERY.md) · [设计与实现](docs/DESIGN.md) · [AI 笔记合并设计](docs/AI_NOTE_MERGE_DESIGN.md) · [0.4.7 分类任务与进度](docs/COLLECTION_TASKS_AND_PROGRESS.md) · [0.4.6 实机验收](docs/GENERATION_AWARE_MERGE.md) · [验收记录](docs/VALIDATION.md) · [迁移与回滚](docs/MIGRATION.md)
+[0.8.0 附件触发与 OCR 安全](docs/ATTACHMENT_CANCEL_OCR_SAFETY.md) · [0.7.1 附件、远程状态和取消策略](docs/PDF_REMOTE_CANCEL_PLAN.md) · [0.6.2 异常处理与来源校验](docs/PROBLEM_RECOVERY.md) · [0.6.1 PDF 网页链接识别](docs/PDF_WEB_LINKS.md) · [0.6.0 PDF 状态与恢复](docs/PDF_STATUS_DIAGNOSIS.md) · [下载 XPI](dist/zotero-literature-flow-0.12.3.xpi) · [SHA-256](dist/zotero-literature-flow-0.12.3.xpi.sha256) · [0.5.6 右键阅读 L1](docs/READ_L1_CONTEXT.md) · [0.5.5 跨设备手动提交](docs/REMOTE_MANUAL_REQUESTS.md) · [0.5.4 自动排除与右键快捷入口](docs/EXCLUSIONS_AND_CONTEXT_ACTIONS.md) · [0.5.3 输出校验恢复](docs/OUTPUT_VALIDATION_RECOVERY.md) · [0.5.2 任务队列界面优化](docs/TASK_QUEUE_UI.md) · [0.5.1 前置级别识别修复](docs/APPENDED_LEVEL_RECOVERY.md) · [0.5.0 自动 L1 补漏](docs/AUTO_L1_RECONCILIATION.md) · [0.4.9 已保存失败响应恢复](docs/FAILED_RESPONSE_RECOVERY.md) · [0.4.8 自动 L1 队列恢复](docs/AUTO_L1_RECOVERY.md) · [设计与实现](docs/DESIGN.md) · [AI 笔记合并设计](docs/AI_NOTE_MERGE_DESIGN.md) · [0.4.7 分类任务与进度](docs/COLLECTION_TASKS_AND_PROGRESS.md) · [0.4.6 实机验收](docs/GENERATION_AWARE_MERGE.md) · [验收记录](docs/VALIDATION.md) · [迁移与回滚](docs/MIGRATION.md)
 
 多 PDF 自动选择和安全清理规则见 [PDF 处理说明](docs/PDF_SELECTION_AND_DUPLICATES.md)。
 
 新增附件触发自动阅读的规则见 [PDF 补入与自动处理](docs/PDF_ADDITION_AUTOMATION.md)。
+
+## 安装与更新
+
+首次安装请从 [最新正式版](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/latest) 下载 `.xpi` 文件，在 Zotero 中打开「工具 → 插件 → 齿轮 → 从文件安装插件」。已有旧流程的用户请先阅读[迁移说明](docs/MIGRATION.md)，避免独立 FullTextFlow 和合并版同时执行。
+
+0.12.3 起，插件从正式 Release 的 [update.json](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/latest/download/update.json) 检查更新，按 Zotero 的插件更新设置安装。预览版原有的更新地址继续可用。若想立即升级，可在插件管理器的齿轮菜单中检查更新。没有更新地址的早期安装包需要先手动安装一次。更新本插件不会升级 Zotero 本体。
 
 ## 日常操作
 

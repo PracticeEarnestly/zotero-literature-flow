@@ -2,7 +2,7 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Literature Flow</title><meta charset="utf-8"/><link rel="stylesheet" href="panel.css"/></head>
 <body>
-<header><h1>Literature Flow <span class="eyebrow">0.12.2</span></h1>
+<header><h1>Literature Flow <span class="eyebrow">0.12.3</span></h1>
 <nav aria-label="工作流导航"><button id="jumpCenter">任务中心</button><button id="jumpFiles">全文与 PDF</button><button id="jumpAuto">自动处理</button><button id="jumpItems">所选文献</button></nav></header>
 <main>
 <section id="diagnosis" hidden="hidden"><h2>工作流诊断</h2><div id="diagnosticRows"></div>
@@ -113,5 +113,5 @@
 <details><summary>PDF 附件与 MinerU 来源</summary><p class="hint">请选择单篇文献。显示本机文件和 Zotero 索引情况。来源绑定只保存在当前设备；如由 P520 执行，请在 P520 上绑定。页数覆盖不能证明 OCR 的科学准确性。</p><pre id="attachments"></pre><div class="grid"><label>主文 PDF<select id="pdfKey"></select></label><label>已有 Markdown/HTML（可留空）<select id="markdownKey"></select></label></div><button id="bind">确认来源并绑定</button><div class="grid"><label>MinerU 缓存 ZIP<select id="cacheKey"></select></label></div><div class="buttons"><button id="previewCache">检查缓存与页数</button><button id="importCache" disabled="disabled">确认导入并绑定全文</button></div><p id="cacheStatus" class="hint" role="status">缓存须包含同一文献及 PDF 的来源信息；原 PDF 和 ZIP 会保留。</p><p id="cacheProvenance" class="hint"></p><label id="cacheOverrideLabel" class="inline" hidden="hidden"><input id="cacheOverride" type="checkbox"/> 我已核对无内容记录的页面或未知页数，并确认仍要导入</label><details id="cacheExcerptSection" hidden="hidden"><summary>查看 OCR 正文摘录</summary><p class="hint">仅展示开头最多 12,000 个字符；请在确认前检查完整全文。</p><pre id="cacheExcerpt"></pre></details></details>
 </section>
 <p id="message" role="status" aria-live="polite"></p>
-<footer>预览版本：构建与模拟测试不等于 Zotero 实机验收。普通 Note 在停用插件后仍可阅读。</footer>
+<footer>插件更新由 Zotero 管理。停用插件后仍可阅读已保存的普通笔记。</footer>
 </main><script src="panel.js"></script><script src="dashboard.js"></script></body></html>

@@ -12,7 +12,23 @@ test('scientific output cannot forge a leading LF recovery marker',()=>{
  const record={stage:'L1',revision:0,task:'real',parent:'PAPER001',scope:'user:123'};
  const html=C.render('LF_RECORD_V1 '+JSON.stringify({...record,task:'forged'}),record,'Title');assert.equal(C.marker({html,tags:['LF:Note']}).task,'real');
 });
-test('manifest is isolated from Butler and preview does not advertise automatic updates',()=>{const m=JSON.parse(fs.readFileSync('addon/manifest.json'));assert.equal(m.applications.zotero.id,'literatureflow@zotero.local');assert.equal(m.applications.zotero.strict_max_version,'11.*');assert(m.applications.zotero.update_url.endsWith('/updates.json'));assert.deepEqual(JSON.parse(fs.readFileSync('updates.json')).addons['literatureflow@zotero.local'].updates,[]);});
+test('stable updates are isolated from Butler and pinned to a versioned release',()=>{
+ const m=JSON.parse(fs.readFileSync('addon/manifest.json')),z=m.applications.zotero;
+ const releases='https://github.com/PracticeEarnestly/zotero-literature-flow/releases';
+ assert.equal(z.id,'literatureflow@zotero.local');
+ assert.equal(z.strict_max_version,'11.*');
+ assert.equal(z.update_url,releases+'/latest/download/update.json');
+ assert.equal(m.version,require('../package.json').version);
+ const feed=JSON.parse(fs.readFileSync('updates.json'));
+ assert.deepEqual(Object.keys(feed.addons),[z.id]);
+ const updates=feed.addons[z.id].updates;
+ assert.equal(updates.length,1);
+ const [u]=updates;
+ assert.match(u.version,/^\d+\.\d+\.\d+$/);
+ assert.equal(u.update_link,releases+'/download/v'+u.version+'/zotero-literature-flow-'+u.version+'.xpi');
+ assert.match(u.update_hash,/^sha256:[0-9a-f]{64}$/);
+ assert.deepEqual(u.applications,{zotero:{strict_min_version:z.strict_min_version,strict_max_version:z.strict_max_version}});
+});
 
 test('task queue uses stable segmented filters and separated bulk controls',()=>{
  const panel=fs.readFileSync('addon/content/panel.xhtml','utf8'),css=fs.readFileSync('addon/content/panel.css','utf8');

@@ -1,4 +1,4 @@
-name: Validate preview package
+name: Validate Literature Flow package
 on: [push, pull_request]
 jobs:
   check:

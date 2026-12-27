@@ -8,7 +8,12 @@ with zipfile.ZipFile(p) as z:
     assert z.testzip() is None
     m=json.loads(z.read('manifest.json'));assert m['version']==v
     assert m['applications']['zotero']['id']=='literatureflow@zotero.local'
-    assert m['applications']['zotero']['update_url'].endswith('/updates.json')
+    assert m==json.loads((root/'addon/manifest.json').read_text())
+    feed=json.loads((root/'updates.json').read_text())
+    update,=feed['addons'][m['applications']['zotero']['id']]['updates']
+    if update['version']==v:
+        assert update['update_hash']=='sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()
+        assert update['update_link'].endswith('/v'+v+'/'+p.name)
     ET.fromstring(z.read('content/panel.xhtml'))
     for asset in ('panel.css','panel.js','dashboard.js'):
         assert f'{asset}?v={v}'.encode() in z.read('content/panel.xhtml')
