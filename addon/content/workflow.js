@@ -4,7 +4,7 @@ var LiteratureFlow = (() => {
   let engine,pack,dir,config,observer,timer,stopped=false,writeChain=Promise.resolve(),automationEpoch=0,lastReconcileAt=0;
   const debounce=new Map(),menuIDs=[],panels=new Set(),controllers=new Set(),fulltextAttempts=new Map(),mineruPreviews=new Map();
   const defaults={baseURL:'',model:'Qwen3.6-27B-AWQ-Hermes-256K',allowedGroups:[],excludedTags:[],excludedCollectionKeys:[],debounceMs:2500,intervalMs:5000,reconcileMs:300000,fulltextRetryMs:900000,bindings:{}};
-  const isFilePDF=a=>!!a&&!a.deleted&&a.attachmentContentType==='application/pdf'&&a.attachmentLinkMode!==(Zotero.Attachments?.LINK_MODE_LINKED_URL??3)&&!C.supplementaryPDF(a.getField('title'));
+  const isFilePDF=a=>!!a&&!a.deleted&&(a.attachmentContentType==='application/pdf'||a.isPDFAttachment?.())&&a.attachmentLinkMode!==(Zotero.Attachments?.LINK_MODE_LINKED_URL??3)&&!C.supplementaryPDF(a.getField('title'));
   const requestPattern=/^LF:Request:L([123]):([0-9a-f-]{36})$/i;
   const remoteStatusPattern=/^LF:Remote:L([123]):([0-9a-f-]{36}):(queued|running|waiting|failed|review)$/i;
   const uuid=()=>Services.uuid.generateUUID().toString().replace(/[{}]/g,'');
@@ -151,6 +151,122 @@ var LiteratureFlow = (() => {
       if(wanted)current.addTag(wanted);await current.save();
     });
   }
+  // PDF requests are independent of the reading levels. Only the personal
+  // library may route metadata to another device's configured provider.
+  const pdfRequest=/^LF:Request:PDF:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+  const pdfStatus=/^LF:Remote:PDF:([a-f0-9-]{36}):(pending|waiting_auth|waiting_quota|failed|review|cancelled)$/i;
+  const pdfBusy=new Set();
+  const isReader=()=>!stopped&&engine?.state.role==='reader-standby';
+  const pendingPDF=raw=>raw.getTags().map(t=>t.tag).filter(t=>pdfRequest.test(t));
+  const primaryPDF=async raw=>(await Zotero.Items.getAsync(raw.getAttachments())||[]).some(isFilePDF);
+  function pdfProgress(tags){
+    const requests=tags.map(t=>pdfRequest.exec(t)?.[1]).filter(Boolean);
+    if(!requests.length)return '';
+    const match=tags.map(t=>pdfStatus.exec(t)).find(m=>m&&requests.includes(m[1]));
+    return match?.[2]||'submitted';
+  }
+  async function fulltextSelection(items){
+    const unique=new Map();
+    for(let raw of items){
+      if(typeof raw==='number')raw=await Zotero.Items.getAsync(raw);
+      if(raw?.deleted)continue;
+      if(raw?.parentItemID)raw=await Zotero.Items.getAsync(raw.parentItemID);
+      if(raw?.isRegularItem?.()&&!raw.deleted&&allowed(raw))unique.set(raw.id,raw);
+    }
+    return [...unique.values()];
+  }
+  async function findFulltext(win,items){
+    try{
+      const reader=isReader(),ft=moduleLink?.module;
+      if(!reader)acquisitionModule();
+      if(reader&&!Zotero.Users.getCurrentUserID())throw new Error('请先在 Zotero 登录与 P520 相同的账号并开启同步。');
+      const papers=await fulltextSelection(items),ready=[];
+      let existing=0,known=0,invalid=0;
+      for(const raw of papers){
+        if(reader&&raw.libraryID!==Zotero.Libraries.userLibraryID){invalid++;continue;}
+        if(await primaryPDF(raw)){existing++;continue;}
+        if(pendingPDF(raw).length||(!reader&&ft.entry(raw))){known++;continue;}
+        if(!['title','DOI','url'].some(k=>String(raw.getField(k)||'').trim())&&!/(?:^|\n)PMID\s*:\s*\d+/i.test(raw.getField('extra'))){invalid++;continue;}
+        ready.push(raw);
+      }
+      const skipped='已有主文 PDF '+existing+' 篇，已有请求或记录 '+known+' 篇，不适用 '+invalid+' 篇。';
+      if(!ready.length){notice('没有需要提交的文献',papers.length?skipped+' 已有记录请在 P520 全文任务中心核对。':'请选择可编辑的文献或其子条目。');return;}
+      const limit=ft?.batchLimit?.()||50;
+      const count=Math.min(ready.length,limit);
+      const overflow=ready.length>count?'本批仅处理前 '+count+' 篇，剩余 '+(ready.length-count)+' 篇请再次选择。\n':'';
+      const destination=reader?'通过 Zotero 同步交给 P520':'按“'+ft.status().strategy+'”在本机';
+      if(!Services.prompt.confirm(win,'Literature Flow · 找全文',destination+'查找 '+count+' 篇全文？\n'+overflow+skipped+
+          '\n使用聚联时会提交文献检索信息，可能消耗传递额度。'))return;
+      if(reader){
+        let sent=0;
+        await Zotero.DB.executeTransaction(async()=>{
+          for(const raw of ready.slice(0,count)){
+            const current=await Zotero.Items.getAsync(raw.id);
+            if(!isReader())throw new Error('设备角色已变化，请重新选择。');
+            if(!current||current.deleted||!allowed(current)||current.libraryID!==Zotero.Libraries.userLibraryID||
+               current.key!==raw.key||pendingPDF(current).length||await primaryPDF(current))continue;
+            current.addTag('LF:Request:PDF:'+uuid());
+            await current.save();sent++;
+          }
+        });
+        notice('已创建 '+sent+' 条全文请求','同步后由 P520 处理。可在“查看状态与任务表”查看所选文献的进度。');
+      }else{
+        const result=await acquisitionModule().submit(ready.slice(0,count));
+        notice('全文任务已检查','已提交 '+result.queued+'，Zotero 获取 '+result.native+'，等待登录 '+result.waitingAuth+'，等待额度 '+result.waitingQuota+'，失败 '+result.failed+'，跳过 '+result.skipped+'。');
+        if(ft.permitted())ft.open('tasks',win);
+      }
+    }catch(e){notice('找全文未完成',e.message||String(e));}
+  }
+  async function acceptPDF(item){
+    const ft=moduleLink?.module;
+    if(!item||item.libraryID!==Zotero.Libraries.userLibraryID||!canAcquire()||!ft?.permitted()||
+       !item.tags.some(t=>pdfRequest.test(t))||pdfBusy.has(item.id))return;
+    pdfBusy.add(item.id);
+    try{
+      const raw=await Zotero.Items.getAsync(item.id);
+      if(!raw||raw.deleted||!allowed(raw)||raw.key!==item.key||raw.libraryID!==item.libraryID)return;
+      const tags=pendingPDF(raw);
+      if(!tags.length)return;
+      const receipts=engine.state.pdfRequests||={};
+      const ids=tags.map(tag=>item.scope+'/'+raw.key+'/'+pdfRequest.exec(tag)[1]);
+      let state=ft.entry(raw);
+      if(!state&&ids.some(id=>!receipts[id])&&!(await primaryPDF(raw))&&ft.canSubmit(raw)&&
+          ft.permitted()&&tags.some(tag=>raw.hasTag(tag))){
+        await ft.submit([raw]);
+        state=ft.entry(raw);
+      }
+      if(!canAcquire()||!ft.permitted())return;
+      const complete=(!state||state==='done'||state==='failed'||state==='cancelled')&&await primaryPDF(raw);
+      if(complete||state){
+        let dirty=false;
+        for(const id of ids)if(!receipts[id]){receipts[id]=Date.now();dirty=true;}
+        if(dirty)await engine.save();
+      }
+      const status=!state||state==='done'?'review':['waiting_auth','waiting_quota','review','failed','cancelled'].includes(state)?state:'pending';
+      await Zotero.DB.executeTransaction(async()=>{
+        if(!ft.permitted()||raw.deleted||!allowed(raw))return;
+        let dirty=false;
+        for(const tag of tags){
+          if(!raw.hasTag(tag))continue;
+          const id=pdfRequest.exec(tag)[1],wanted=complete?'':'LF:Remote:PDF:'+id+':'+status;
+          for(const {tag:old} of raw.getTags())if(pdfStatus.exec(old)?.[1]===id&&old!==wanted){raw.removeTag(old);dirty=true;}
+          if(complete){raw.removeTag(tag);dirty=true;}
+          else if(!raw.hasTag(wanted)){raw.addTag(wanted);dirty=true;}
+        }
+        if(dirty)await raw.save();
+      });
+    }finally{pdfBusy.delete(item.id);}
+  }
+  function handlePDF(item){
+    if(item?.tags.some(t=>pdfRequest.test(t)))return acceptPDF(item).catch(()=>Zotero.debug('[Literature Flow] PDF request deferred'));
+  }
+  async function checkPDFRequests(){
+    if(!canAcquire()||!moduleLink?.module?.permitted())return;
+    const items=await Zotero.Items.getAll(Zotero.Libraries.userLibraryID,true,false);
+    for(const raw of items){
+      if(raw.isRegularItem?.()&&!raw.deleted&&pendingPDF(raw).length)await handlePDF(await get(raw.id));
+    }
+  }
   async function acceptRequests(item){
     if(!engine.canRun()||!item?.writable||item.deleted)return;
     const requests=item.tags.map(tag=>({tag,match:requestPattern.exec(tag)})).filter(x=>x.match);
@@ -176,7 +292,10 @@ var LiteratureFlow = (() => {
   }
   async function reconcileRequests(){
     if(!engine?.canRun())return;
-    for(const item of await allItems())if(item.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);
+    for(const item of await allItems()){
+      handlePDF(item);
+      if(item.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);
+    }
   }
   async function applyExclusionRules(){
     const items=await allItems();let cancelled=0;
@@ -440,7 +559,7 @@ var LiteratureFlow = (() => {
         debounce.delete(id);
         try{
           const raw=await Zotero.Items.getAsync(id),items=await normalized(raw?[raw]:[]);
-          for(const item of items){await acceptRequests(item);await engine.observe(item);if(raw?.parentItemID&&isFilePDF(raw))await engine.observePDF(item,raw.key);}
+          for(const item of items){handlePDF(item);await acceptRequests(item);await engine.observe(item);if(raw?.parentItemID&&isFilePDF(raw))await engine.observePDF(item,raw.key);}
           for(const t of engine.state.tasks)if(t.status==='waiting' && /^waiting-/.test(t.reason||'') && items.some(i=>i.id===t.itemID&&i.scope===t.scope))t.nextAt=0;
         }catch{Zotero.debug('[Literature Flow] notifier reconciliation failed');}
       },config.debounceMs));}
@@ -475,6 +594,23 @@ var LiteratureFlow = (() => {
       try{const count=await api.openL1({selection:(c?.items||contextWindow(c)?.ZoteroPane?.getSelectedItems?.()||[]).map(i=>typeof i==='number'?i:i.id),collections:[],pane:contextWindow(c)?.ZoteroPane});if(count!==1)notice('L1 阅读','请选择一篇文献。');}
       catch(error){notice('L1 阅读',error.message||String(error));}
     }};
+    const findAction=(collection=false,recursive=false)=>({
+      menuType:'menuitem',onShowing:(e,c)=>{
+        c.menuElem.setAttribute('label',(collection?(recursive?'找全文（含子分类）':'找全文（本分类）'):'找全文')+(isReader()?' · 交给 P520':''));
+        c.setVisible?.(collection?isReader():isReader()||canAcquire());
+      },
+      onCommand:async(e,c)=>{
+        const win=contextWindow(c);
+        if(!collection)return findFulltext(win,c.items||win.ZoteroPane.getSelectedItems());
+        const ids=contextCollections(c).map(v=>typeof v==='number'?v:v.id);
+        const parents=await selected({selection:[],collections:ids},recursive);
+        return findFulltext(win,parents.map(i=>i.id));
+      }
+    });
+    const viewer=(action,label)=>({menuType:'menuitem',onShowing:(e,c)=>{
+      c.menuElem.setAttribute('label',action==='tasks'&&isReader()?'本机全文历史（只读）':label);
+      c.setVisible?.(!!moduleLink?.module?.available());
+    },onCommand:(e,c)=>moduleLink?.module?.open(action,contextWindow(c))});
     const actions=target=>[
       task(target,'查看状态与任务表','overview'),
       ...(target==='main/library/item'?[readL1]:[]),
@@ -486,7 +622,9 @@ var LiteratureFlow = (() => {
       task(target,'合并 AI 笔记（先预览）','merge')
     ];
     menuIDs.push(Zotero.MenuManager.registerMenu({menuID:'literature-flow-v1-main-library-item',pluginID:'literatureflow@zotero.local',target:'main/library/item',menus:[{
-      menuType:'submenu',onShowing:(e,c)=>c.menuElem.setAttribute('label','Literature Flow · 选择任务'),menus:actions('main/library/item')
+      menuType:'submenu',onShowing:(e,c)=>c.menuElem.setAttribute('label','Literature Flow · 选择任务'),menus:[
+        ...actions('main/library/item'),{menuType:'separator'},findAction(),
+        viewer('tasks','全文任务中心'),viewer('duplicates','重复 PDF 与批注')]
     }]}));
     menuIDs.push(Zotero.MenuManager.registerMenu({menuID:'literature-flow-v1-main-menubar-tools',pluginID:'literatureflow@zotero.local',target:'main/menubar/tools',menus:[{
       menuType:'menuitem',onShowing:(e,c)=>c.menuElem.setAttribute('label','Literature Flow · 工作流与队列…'),onCommand:(e,c)=>open('main/menubar/tools',c)
@@ -500,7 +638,7 @@ var LiteratureFlow = (() => {
       catch(error){notice('排除规则未更新',error.message||String(error));}
     }};
     menuIDs.push(Zotero.MenuManager.registerMenu({menuID:'literature-flow-v1-main-library-collection',pluginID:'literatureflow@zotero.local',target:'main/library/collection',menus:[{
-      menuType:'submenu',onShowing:(e,c)=>c.menuElem.setAttribute('label','Literature Flow · 选择任务'),menus:[...actions('main/library/collection'),{menuType:'separator'},toggleCollection]
+      menuType:'submenu',onShowing:(e,c)=>c.menuElem.setAttribute('label','Literature Flow · 选择任务'),menus:[...actions('main/library/collection'),{menuType:'separator'},toggleCollection,findAction(true),findAction(true,true)]
     }]}));
   }
   function open(target,context,initialAction='overview'){
@@ -585,7 +723,14 @@ var LiteratureFlow = (() => {
       await pane.selectItem(current.id);pane.document?.defaultView?.focus();
     },
     async fillAudit(rows){return engine.fillAudit(rows);},
-    async openFulltext(action){return acquisitionModule().open(action);},
+    async openFulltext(action){
+      if(isReader()&&['duplicates','tasks'].includes(action)&&moduleLink?.module?.available())return moduleLink.module.open(action);
+      return acquisitionModule().open(action);
+    },
+    async findSelected(win,args,recursive){
+      const items=await selected(args,recursive);
+      return findFulltext(win,items.map(i=>i.id));
+    },
     async acquireMissing(taskIDs){
       const ft=acquisitionModule(),ids=new Set(taskIDs),parents=new Map();
       for(const t of engine.state.tasks){
@@ -624,7 +769,7 @@ var LiteratureFlow = (() => {
         const p=parents.get(t.itemID);
         tasks.push({...Object.fromEntries(['id','scope','parent','stage','status','reason','mode','revision','attempts','archived','calls','nextAt'].map(k=>[k,t[k]])),canRevalidate:(t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed')&&!!t.response,title:(typeof p?.getField==='function'&&p.getField('title'))||t.parent});
       }
-      const fulltext=moduleLink?.module?.permitted()?moduleLink.module.status():{message:moduleLink?.message||'全文模块未启用'};
+      const fulltext=isReader()&&moduleLink?.module?.available()?{reader:true,message:'阅读端 · 找全文请求通过 Zotero 同步交给 P520。'}:moduleLink?.module?.permitted()?moduleLink.module.status():{message:moduleLink?.message||'全文模块未启用'};
       return {fulltext,role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,baselineCount:Object.keys(engine.state.baseline).length,lastAudit:engine.state.lastAudit,service:engine.state.service,connectionReady:!!config.baseURL.trim()&&!!config.model.trim(),contract:pack.id,reviveCancelledOnPDF:engine.state.reviveCancelledOnPDF!==false,tasks};
     },
     async consolidate(args,recursive,options={}){
@@ -686,7 +831,7 @@ var LiteratureFlow = (() => {
       const items=await selected(args,recursive);
       const report=[];
       for(const i of items){let source;try{const s=await input(i);source={mode:s.mode,characters:s.text.length,coverage:s.coverage,pdfKey:s.pdfKey,pdfSelection:s.pdfSelection};}catch(e){source=e.message;}
-        report.push({id:i.id,key:i.key,title:i.title,audit:engine.audit(i),writable:i.writable,autoExcluded:i.autoExcluded,remoteRequests:i.tags.filter(tag=>requestPattern.test(tag)).map(tag=>Number(requestPattern.exec(tag)[1])),remoteProgress:remoteProgress(i),rating:C.rating(i.extra,i.tags,engine.state.tagAdapter),levels:Object.fromEntries(Object.entries(C.inspect(i,pack,engine.state.tasks)).map(([s,v])=>[s,{state:v.state,note:v.note?.key,shared:v.shared}])),input:source});}
+        report.push({id:i.id,key:i.key,title:i.title,audit:engine.audit(i),writable:i.writable,autoExcluded:i.autoExcluded,remoteRequests:i.tags.filter(tag=>requestPattern.test(tag)).map(tag=>Number(requestPattern.exec(tag)[1])),remoteProgress:remoteProgress(i),pdfProgress:pdfProgress(i.tags),rating:C.rating(i.extra,i.tags,engine.state.tagAdapter),levels:Object.fromEntries(Object.entries(C.inspect(i,pack,engine.state.tasks)).map(([s,v])=>[s,{state:v.state,note:v.note?.key,shared:v.shared}])),input:source});}
       return {config:{...config,bindings:undefined},role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,contract:pack.id,items:report,tasks:engine.state.tasks.map(({id,parent,stage,status,reason,mode,revision,attempts})=>({id,parent,stage,status,reason,mode,revision,attempts}))};
     },
     async configure(values,token){
@@ -804,5 +949,5 @@ var LiteratureFlow = (() => {
     async importConfig(win){const path=await picker(win,false);if(!path)return;const v=await read(path);if(v?.schema!==1 || typeof v.model!=='string')throw new Error('配置格式无效');automationEpoch++;await engine.controls({role:'reader-standby',paused:true,auto:false});await syncModule();config.model=v.model;config.baseURL='';config.bindings={};config.allowedGroups=[];config.excludedTags=[];config.excludedCollectionKeys=[];await setKey('');saveConfig();},
     async exportReport(win,args,recursive){const path=await picker(win,true);if(path){const r=await api.view(args,recursive);delete r.config;await atomic(path,r);}}
   };
-  return {startup,shutdown,canAcquire};
+  return {startup,shutdown,canAcquire,isReader,findFulltext,checkPDFRequests};
 })();

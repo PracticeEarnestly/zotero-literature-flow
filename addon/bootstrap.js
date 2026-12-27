@@ -12,19 +12,26 @@ function synchronizeFulltext(){
       scope.acquisition.message='独立 FullTextFlow 正在运行。内置模块已暂停，停用独立版后可接管。';
       return;
     }
-    if(!scope.LiteratureFlow.canAcquire()){await stopFulltext();return;}
-    if(fulltext)return;
+    const reader=scope.LiteratureFlow.isReader();
+    if(!reader&&!scope.LiteratureFlow.canAcquire()){await stopFulltext();return;}
+    if(fulltext?.reader===reader)return;
+    if(fulltext)await stopFulltext();
     const win=Zotero.getMainWindow();
     const ctx={Zotero,Services,Components,IOUtils,TextDecoder:win.TextDecoder,
       setTimeout,clearTimeout,setInterval:win.setInterval.bind(win),clearInterval:win.clearInterval.bind(win)};
     Services.scriptloader.loadSubScriptWithOptions(scope.rootURI+'content/fulltext/module.js',{target:ctx,allowUnsafeURL:true});
     const ft=fulltext=ctx.LFFullText;
-    ft.permitted=()=>lfScope===scope&&fulltext===ft&&!Zotero.FullTextFlow&&scope.LiteratureFlow.canAcquire();
-    if(!ft.permitted()){fulltext=null;scope.acquisition.message='全文模块在执行端恢复队列后启用。';return;}
+    ft.reader=reader;
+    ft.available=()=>lfScope===scope&&fulltext===ft&&!Zotero.FullTextFlow&&
+      (reader?scope.LiteratureFlow.isReader():scope.LiteratureFlow.canAcquire());
+    ft.permitted=()=>!reader&&ft.available();
+    ft.menus.findFulltext=(win,items)=>scope.LiteratureFlow.findFulltext(win,items);
+    if(!ft.available()){fulltext=null;scope.acquisition.message='全文模块在执行端恢复队列后启用。';return;}
     await ft.hooks.onStartup();
-    if(!ft.data.initialized||!ft.permitted()){await stopFulltext();return;}
+    if(!ft.data.initialized||!ft.available()){await stopFulltext();return;}
     scope.acquisition.module=ft;
     scope.acquisition.message='';
+    if(!reader)scope.LiteratureFlow.checkPDFRequests().catch(e=>Zotero.logError(e));
     Zotero.debug('[Literature Flow] embedded FullTextFlow ready');
   }).catch(async e=>{
     await stopFulltext();

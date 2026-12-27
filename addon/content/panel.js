@@ -129,7 +129,7 @@ $('fillGaps').addEventListener('click',async()=>{
 async function refresh(){
   latest=await api.view(args,$('recursive').checked);
   $('items').replaceChildren();
-  for(const i of latest.items){const tr=make('tr');for(const text of [i.title,`${i.rating.value??'未评分'} (${i.rating.source}; ${i.rating.status})`,['L1','L2','L3'].map(s=>s+': '+labels[i.levels[s].state]+(i.levels[s].shared?' / 旧 Note':'')).join('\n')+(i.remoteProgress?.length?'\nP520 请求：'+i.remoteProgress.map(r=>'L'+r.level+' '+({submitted:'已提交，等待同步',queued:'已接收，排队中',running:'处理中',waiting:'等待处理',failed:'处理失败',review:'需要核对',syncing:'状态同步中'}[r.state]||r.state)).join('、'):''),exclusionLabel(i.autoExcluded)+(i.audit?'\n'+(i.audit.firstSeen?'首次发现 '+new Date(i.audit.firstSeen).toLocaleString():'无首次发现时间')+'\n'+auditLabel(i.audit):''),inputLabel(i.input)]){const td=make('td');td.textContent=text;tr.appendChild(td);}$('items').appendChild(tr);}
+  for(const i of latest.items){const tr=make('tr');for(const text of [i.title,`${i.rating.value??'未评分'} (${i.rating.source}; ${i.rating.status})`,['L1','L2','L3'].map(s=>s+': '+labels[i.levels[s].state]+(i.levels[s].shared?' / 旧 Note':'')).join('\n')+(i.pdfProgress?'\n找全文 · '+({submitted:'已提交，等待同步',pending:'P520 处理中',waiting_auth:'等待聚联登录',waiting_quota:'等待额度恢复',failed:'失败，请在 P520 重试',review:'请在 P520 核对',cancelled:'已停止'}[i.pdfProgress]||i.pdfProgress):'')+(i.remoteProgress?.length?'\nP520 请求：'+i.remoteProgress.map(r=>'L'+r.level+' '+({submitted:'已提交，等待同步',queued:'已接收，排队中',running:'处理中',waiting:'等待处理',failed:'处理失败',review:'需要核对',syncing:'状态同步中'}[r.state]||r.state)).join('、'):''),exclusionLabel(i.autoExcluded)+(i.audit?'\n'+(i.audit.firstSeen?'首次发现 '+new Date(i.audit.firstSeen).toLocaleString():'无首次发现时间')+'\n'+auditLabel(i.audit):''),inputLabel(i.input)]){const td=make('td');td.textContent=text;tr.appendChild(td);}$('items').appendChild(tr);}
   $('summary').textContent=`选择 ${latest.items.length} 篇。只读预览不会请求模型或改写标签。补齐按有效 Note 判断，待核对条目不会自动重算。`;
   await refreshQueue();
   await renderSourceCatalog();
@@ -308,6 +308,13 @@ $('reviveCancelledOnPDF').addEventListener('change',async e=>{try{await api.setP
 $('showTasks').addEventListener('click',()=>{$('queueSection').scrollIntoView({behavior:'smooth'});document.querySelector('[data-task-filter].active')?.focus({preventScroll:true});});
 let acquiring=false;
 function selectedMissing(t){return selectedTasks.has(t.id)&&!t.archived&&t.status==='waiting'&&t.reason==='waiting-pdf';}
+$('findSelected').addEventListener('click',async()=>{
+  $('findSelected').disabled=true;
+  try{await api.findSelected(window,args,$('recursive').checked);await refresh();}
+  catch(e){message(e.message||String(e));}
+  finally{await refreshQueue();}
+});
+const defaultFulltextHint=$('fulltextHint').textContent;
 const fulltextWindows={fulltextTasks:'tasks',fulltextDuplicates:'duplicates',fulltextLogin:'login'};
 for(const [id,action] of Object.entries(fulltextWindows)){
   $(id).addEventListener('click',async()=>{try{await api.openFulltext(action);}catch(e){message(e.message);}});
@@ -328,7 +335,13 @@ async function refreshQueue(){
     const ft=queueState.fulltext;
     $('fulltextStatus').textContent=ft.message||[ft.strategy,'未结束 '+ft.active+' 篇','等待额度 '+ft.quota+' 篇','等待登录 '+ft.auth+' 篇','失败 '+ft.failed+' 篇',
       ft.auth?'队列已保留，会自动复查。可点击聚联登录':ft.verifiedAt?'API 最近可用 '+new Date(ft.verifiedAt).toLocaleString():'有任务时自动检查登录状态'].join(' · ');
-    for(const id of Object.keys(fulltextWindows))$(id).disabled=!ft.strategy;
+    $('findSelected').textContent=ft.reader?'找全文 · 交给 P520':'找全文';
+    $('findSelected').disabled=!(ft.strategy||ft.reader)||!latest?.items?.length;
+    $('fulltextTasks').textContent=ft.reader?'本机全文历史':'全文任务中心';
+    $('fulltextLogin').hidden=!!ft.reader;
+    $('acquireMissing').hidden=!!ft.reader;
+    $('fulltextHint').textContent=ft.reader?'查看所选文献的请求状态，请刷新当前选择。聚联登录、重试和额度管理在 P520 操作。':defaultFulltextHint;
+    for(const id of Object.keys(fulltextWindows))$(id).disabled=!ft.strategy&&!(ft.reader&&id!=='fulltextLogin');
     $('state').textContent=`角色：${roles[queueState.role]} · ${queueState.paused?'已暂停':'运行中'} · 自动化：${queueState.auto?'开启':'关闭'} · 历史基线：${queueState.baseline?'已建立':'未建立'}`;
     const signature=JSON.stringify(queueState);if(signature!==queueSignature){queueSignature=signature;renderProblems();renderQueue();}else selectionState();
   }finally{queueBusy=false;}

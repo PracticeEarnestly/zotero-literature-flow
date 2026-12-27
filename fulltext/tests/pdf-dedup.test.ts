@@ -171,3 +171,12 @@ test("hashing uses SHA-256 hex and the lock is scoped by library", async () => {
   release(); await first;
   assert.equal((await env.native.tryFind(null)).found, false);
 });
+
+test("supplements alone do not suppress a main PDF lookup", async()=>{
+  const env=setup();
+  env.add("/supp.pdf","supplement",{getField:()=>"Supplementary information"});
+  const result=await env.run();
+  assert.equal(env.stats.imports,1);
+  assert.equal(env.attachments.size,2);
+  assert.notEqual(result.reused,true);
+});

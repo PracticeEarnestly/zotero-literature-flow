@@ -37,6 +37,7 @@
     return [...new Set(parts)].filter((part, index, all) => !all.some((other, i) => i !== index && other.includes(part))).join("；");
   }
   function guidance(row) {
+    if (api.reader) return "本机历史记录。当前任务请在 P520 查看。";
     if (row.state === "failed" && quotaLimited(row)) return "聚联当日额度已用尽。可选择“次日自动获取”保留任务等待恢复。";
     switch (row.state) {
       case "failed": return "处理已结束。检查下方原因后重新获取，或移除本地记录。";
@@ -171,7 +172,7 @@
       rows = api.getRows();
       render();
       const overview = await api.getOverview();
-      $("summary").textContent = `获取策略：${overview.strategyLabel} · 聚联凭据：${overview.hasToken ? "已保存（不代表登录仍有效）" : "未保存"} · 远端每 ${api.pollMinutes || 5} 分钟检查；超过 ${api.pendingWarnHours || 24} 小时会提示核对`;
+      $("summary").textContent = api.reader ? "本机旧队列 · 只读。右键文献可交给 P520 找全文，进度见工作流面板。" : `获取策略：${overview.strategyLabel} · 聚联凭据：${overview.hasToken ? "已保存（不代表登录仍有效）" : "未保存"} · 远端每 ${api.pollMinutes || 5} 分钟检查；超过 ${api.pendingWarnHours || 24} 小时会提示核对`;
     }
     catch (error) { feedback(`读取任务失败：${error.message || error}`, true); }
     finally { refreshing = false; }
@@ -252,6 +253,11 @@
       $(id).addEventListener(event, () => { selected.clear(); render(true); });
     }
     $("close").addEventListener("command", () => window.close());
+    if (api.reader) {
+      document.title = "Literature Flow · 本机全文历史";
+      for (const id of ["retry","schedule-quota","recheck","confirm-reviewed","cancel-selected","clear-selected","poll","login"])
+        $(id).hidden = true;
+    }
     window.FullTextFlowTasks = { refresh };
     refresh(); refreshTimer = window.setInterval(refresh, 2000);
   }, { once: true });

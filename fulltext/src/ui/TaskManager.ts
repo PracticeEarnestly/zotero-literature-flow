@@ -10,7 +10,7 @@ import { DuplicateManager } from "./DuplicateManager";
 import { isDailyQuotaError } from "../core/QuotaRetry";
 
 export class TaskManager {
-  static open(win: any, engine: FlowEngine) {
+  static open(win: any, engine: FlowEngine, reader = false) {
     const existing = Services.wm.getMostRecentWindow("fulltextflow:tasks") as any;
     if (existing) {
       existing.focus?.();
@@ -19,13 +19,13 @@ export class TaskManager {
     }
 
     const bridge = {
-      pluginName: PLUGIN_NAME,
+      reader, pluginName: PLUGIN_NAME,
       pollMinutes: Math.max(1, Number(Zotero.Prefs.get(`${PREF_PREFIX}.pollMinutes`) || 5)),
       pendingWarnHours: Math.max(1, Number(Zotero.Prefs.get(`${PREF_PREFIX}.pendingWarnHours`) || 24)),
       getOverview: async () => ({
         strategyLabel: retrievalStrategyLabel(),
-        hasToken: await AuthManager.hasToken(),
-        hasCredentials: await AuthManager.hasCredentials(),
+        hasToken: !reader && await AuthManager.hasToken(),
+        hasCredentials: !reader && await AuthManager.hasCredentials(),
         active: QueueStore.active().length,
         counts: QueueStore.countByState()
       }),
@@ -84,6 +84,11 @@ export class TaskManager {
       cancelAll: () => engine.cancelAllActive()
     };
 
+    if (reader) {
+      const blocked = () => { throw new Error("本机仅查看历史，请在 P520 操作全文队列。"); };
+      Object.assign(bridge,{poll:blocked,clearSelected:blocked,retrySelected:blocked,recheckSelected:blocked,
+        confirmReviewed:blocked,scheduleQuotaSelected:blocked,openLogin:blocked,cancelOne:blocked,cancelAll:blocked});
+    }
     win.openDialog(
       "chrome://zotero-literature-flow/content/fulltext/task-manager.xhtml",
       "fulltextflow-task-manager",

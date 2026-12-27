@@ -25,8 +25,8 @@ function runtime(acquisition){
 test('host adapter startup is standby, menus register once, selection is read-only',async()=>{const r=runtime();await r.start();assert.equal(r.menus.length,3);const v=await r.args.api.view(r.args,false);assert.equal(v.role,'reader-standby');assert.equal(r.requests,0);assert.equal(r.saves,0);assert.equal(v.items[0].input.mode,'PDF_TEXT');await r.context.LiteratureFlow.shutdown();});
 test('startup loads a jar contract as a local resource on Zotero 10',async()=>{const r=runtime();let calls=0;r.Zotero.File={getResourceAsync:async url=>{assert(url.endsWith('/content/contracts/legacy.json'));calls++;return JSON.stringify(pack);}};r.Zotero.HTTP.request=async()=>{throw Error('jar URL must not use HTTP');};await r.start();assert.equal(calls,1);assert.equal(r.menus.length,3);});
 test('item and collection context submenus offer direct task choices',async()=>{
- const r=runtime();await r.start();const item=r.menus.find(m=>m.target==='main/library/item').menus[0];assert.equal(item.menuType,'submenu');assert.equal(item.menus.length,8);item.menus[6].onCommand(null,{items:[r.parent]});assert.equal(r.args.initialAction,'fill-l3');
- const menu=r.menus.find(m=>m.target==='main/library/collection'),submenu=menu.menus[0];assert.equal(submenu.menuType,'submenu');assert.equal(submenu.menus.length,9);
+ const r=runtime();await r.start();const item=r.menus.find(m=>m.target==='main/library/item').menus[0];assert.equal(item.menuType,'submenu');assert.equal(item.menus.length,12);item.menus[6].onCommand(null,{items:[r.parent]});assert.equal(r.args.initialAction,'fill-l3');
+ const menu=r.menus.find(m=>m.target==='main/library/collection'),submenu=menu.menus[0];assert.equal(submenu.menuType,'submenu');assert.equal(submenu.menus.length,11);
  assert.equal(submenu.menus[7].menuType,'separator');
  submenu.menus[4].onCommand(null,{items:[],collection:{id:2}});assert.equal(r.args.initialAction,'fill-l2');assert.deepEqual(plain(r.args.collections),[2]);
  submenu.menus[6].onCommand(null,{items:[],collection:{id:2}});assert.equal(r.args.initialAction,'merge');
@@ -383,4 +383,55 @@ test('backup preview is scoped to original parent, local only and read-only',asy
  io.readUTF8=async file=>file==='bad.json'?'{':JSON.stringify({scope:file==='correct.json'?'user:123':'user:444',parent:r.parent.key,notes:[{...note,html:note.html+file}]});
  const result=await r.args.api.backupSummaries(row);assert.equal(result.length,1);assert(result[0].endsWith('correct.json'));
  assert.equal(r.requests,0);assert.equal(r.saves,before);
+});
+
+test('reader Find Full Text uses a single synced request per missing parent',async()=>{
+ const r=runtime();await r.start();
+ let confirmed=0;
+ r.Services.prompt={confirm:()=>{confirmed++;return true;}};
+ const click=r.menus[0].menus[0].menus[9].onCommand, choice={items:[r.parent,r.items.get(2),1]};
+ await click(null,choice);assert.equal(confirmed,0);
+ r.items.get(2).attachmentLinkMode=3;
+ await click(null,choice);await click(null,choice);
+ assert.equal(confirmed,1);assert.equal(r.saves,1);assert.equal(r.requests,0);
+ assert.match(r.parent.tags[0],/^LF:Request:PDF:[0-9a-f-]{36}$/);
+ assert.equal((await r.args.api.view(r.args,false)).items[0].pdfProgress,'submitted');
+ assert.equal((await r.args.api.queue()).tasks.length,0);
+});
+test('reader collection requests respect cancellation, writable personal library and deduplication',async()=>{
+ const r=runtime();await r.start();r.parent.getAttachments=()=>[];
+ const find=r.menus[2].menus[0].menus[10].onCommand;
+ const invoke=()=>find(null,{collections:[2,3]});
+ r.Services.prompt={confirm:()=>false};await invoke();assert.equal(r.saves,0);
+ r.Services.prompt.confirm=()=>true;r.lib.editable=false;await invoke();assert.equal(r.saves,0);
+ r.lib.editable=true;r.Zotero.Users.getCurrentUserID=()=>null;await invoke();assert.equal(r.saves,0);
+ r.Zotero.Users.getCurrentUserID=()=>123;await invoke();assert.equal(r.saves,1);
+});
+test('PDF sync on executor accepts once, tracks auth, clears on attachment and ignores replay',async()=>{
+ let sent=0,state;
+ const link={sync:async()=>{},module:{permitted:()=>true,entry:()=>state,canSubmit:()=>true,status:()=>({}),submit:async()=>{sent++;state='waiting_auth';}}};
+ const r=runtime(link);await r.start();await r.configure();
+ const flow=r.context.LiteratureFlow,tag='LF:Request:PDF:'+crypto.randomUUID();
+ r.parent.tags=['ordinary',tag];r.parent.getAttachments=()=>[];
+ await Promise.all([flow.checkPDFRequests(),flow.checkPDFRequests()]);
+ assert.equal(sent,1);assert.match(r.parent.tags.at(-1),/:waiting_auth$/);
+ await flow.checkPDFRequests();assert.equal(r.saves,1);
+ state='done';r.parent.getAttachments=()=>[2];await flow.checkPDFRequests();
+ assert.deepEqual(r.parent.tags,['ordinary']);
+ r.parent.tags.push(tag);state=null;r.parent.getAttachments=()=>[];
+ await flow.checkPDFRequests();assert.equal(sent,1);assert.match(r.parent.tags.at(-1),/:review$/);
+ assert.equal((await r.args.api.queue()).tasks.length,0);
+ assert.equal(r.requests,0);
+});
+test('executor does not submit stopped, previously queued, paused or already attached PDF requests',async()=>{
+ let sent=0,state;
+ const link={sync:async()=>{},module:{permitted:()=>true,entry:()=>state,canSubmit:()=>true,status:()=>({}),submit:async()=>{sent++;}}};
+ const r=runtime(link);await r.start();await r.configure();const flow=r.context.LiteratureFlow;
+ const request=()=>{r.parent.tags=['LF:Request:PDF:'+crypto.randomUUID()];};
+ request();await flow.checkPDFRequests();assert.deepEqual(r.parent.tags,[]);
+ r.parent.getAttachments=()=>[];
+ for(state of ['failed','cancelled','submitted','review','waiting_quota']){
+   request();await flow.checkPDFRequests();assert.equal(sent,0);assert.equal(r.parent.tags.length,2);
+ }
+ state=undefined;await r.args.api.pause();request();await flow.checkPDFRequests();assert.equal(sent,0);
 });

@@ -12,7 +12,8 @@ export async function localPDFAttachments(item: any): Promise<Array<{ attachment
     if (!attachment || attachment.deleted) continue;
     const type = String(attachment.attachmentContentType || "").toLowerCase();
     const isPDF = attachment.isPDFAttachment?.() || type === "application/pdf";
-    if (!isPDF) continue;
+    if (!isPDF || attachment.attachmentLinkMode === (Zotero.Attachments?.LINK_MODE_LINKED_URL ?? 3)) continue;
+    if (/(?:^|[^a-z0-9])(?:supplement(?:ary|al)?|supporting[ _-]+information|appendix|online[ _-]+resource)(?:[^a-z0-9]|$)/i.test(attachment.getField?.("title") || "")) continue;
     try {
       const path = await attachment.getFilePathAsync?.();
       if (path && await IOUtils.exists(path)) local.push({ attachment, path });

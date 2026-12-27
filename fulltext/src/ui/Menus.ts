@@ -1,4 +1,5 @@
 import { PLUGIN_NAME, PREF_PREFIX } from "../config";
+import { QueueStore } from "../core/QueueStore";
 import { CollectionScanner } from "../core/CollectionScanner";
 import type { FlowEngine } from "../core/FlowEngine";
 import { JLSSClient } from "../core/JLSSClient";
@@ -9,6 +10,8 @@ import { DuplicateManager } from "./DuplicateManager";
 import { getRetrievalStrategy, RETRIEVAL_STRATEGY_OPTIONS, retrievalStrategyLabel, setRetrievalStrategy } from "../core/RetrievalStrategy";
 
 export class Menus {
+  reader = false;
+  findFulltext!: (win: any, items: any[]) => Promise<void>;
   private windows = new Set<any>();
   private collectionPopupHandlers = new WeakMap<any, EventListener>();
   constructor(private engine: FlowEngine) {}
@@ -17,7 +20,7 @@ export class Menus {
     if (this.windows.has(win)) return;
     this.windows.add(win);
     this.registerItemMenu(win);
-    this.registerCollectionMenu(win);
+    if (!this.reader) this.registerCollectionMenu(win);
     this.registerToolsMenu(win);
   }
 
@@ -43,18 +46,8 @@ export class Menus {
     if (!popup) return;
     const sep = win.document.createXULElement("menuseparator"); sep.id = "fulltextflow-item-sep";
     const item = win.document.createXULElement("menuitem"); item.id = "fulltextflow-item";
-    item.setAttribute("label", "Literature Flow · 获取缺失全文");
-    item.addEventListener("command", async () => {
-      const selected = win.ZoteroPane?.getSelectedItems?.() || [];
-      const strategyLabel = retrievalStrategyLabel();
-      const result = await this.engine.enqueueItems(selected);
-      Services.prompt.alert(
-        win,
-        PLUGIN_NAME,
-        `获取策略：${strategyLabel}\nZotero 获取 ${result.native} 篇；提交聚联 ${result.queued} 篇；等待额度 ${result.waitingQuota} 篇；等待登录 ${result.waitingAuth} 篇；跳过 ${result.skipped} 篇；失败 ${result.failed} 篇。`
-      );
-      if (result.waitingAuth) await AuthWindow.open(win, this.engine);
-    });
+    item.setAttribute("label", this.reader ? "Literature Flow · 找全文（交给 P520）" : "Literature Flow · 找全文");
+    item.addEventListener("command", () => this.findFulltext(win,win.ZoteroPane?.getSelectedItems?.() || []));
     popup.append(sep, item);
   }
 
@@ -72,8 +65,8 @@ export class Menus {
     auto.addEventListener("command", () => this.toggleAuto(win));
     const strategy = this.strategyMenu(win, "全文获取策略", "fulltextflow-collection-strategy");
     const login = this.menuItem(win, "聚联登录/刷新登录", () => AuthWindow.open(win, this.engine));
-    const tasks = this.menuItem(win, "查看任务中心", () => TaskManager.open(win, this.engine));
-    const poll = this.menuItem(win, "立即检查聚联任务", async () => { await this.engine.poll(); TaskManager.open(win, this.engine); });
+    const tasks = this.menuItem(win, "查看任务中心", () => TaskManager.open(win, this.engine, this.reader));
+    const poll = this.menuItem(win, "立即检查聚联任务", async () => { await this.engine.poll(); TaskManager.open(win, this.engine, this.reader); });
     menupopup.append(current, recursive, auto, strategy, login, tasks, poll);
     root.append(menupopup);
     popup.append(sep, root);
@@ -108,7 +101,7 @@ export class Menus {
     const token = this.menuItem(win, "FullTextFlow 手动 Token（备用）", () => this.manualToken(win));
     token.id = "fulltextflow-tools-token";
     const strategy = this.strategyMenu(win, "FullTextFlow 全文获取策略", "fulltextflow-tools-strategy");
-    const tasks = this.menuItem(win, "FullTextFlow 任务中心", () => TaskManager.open(win, this.engine));
+    const tasks = this.menuItem(win, "FullTextFlow 任务中心", () => TaskManager.open(win, this.engine, this.reader));
     tasks.id = "fulltextflow-tools-tasks";
     const duplicates = this.menuItem(win, "FullTextFlow 重复 PDF", () => DuplicateManager.open(win));
     duplicates.id = "fulltextflow-tools-duplicates";
@@ -123,7 +116,11 @@ export class Menus {
     const refresh = () => assist.setAttribute("checked", String(Zotero.Prefs.get(key) === true));
     children.addEventListener("popupshowing",refresh);
     assist.addEventListener("command",()=>{ Zotero.Prefs.set(key,Zotero.Prefs.get(key)!==true);refresh(); });
-    children.append(tasks, duplicates, strategy, login, settings, assist, token);
+    const find = this.menuItem(win, this.reader ? "找全文（交给 P520）" : "找全文", () =>
+      this.findFulltext(win,win.ZoteroPane?.getSelectedItems?.() || []));
+    if (this.reader) tasks.setAttribute("label","本机全文历史（只读）");
+    children.append(find, tasks, duplicates);
+    if (!this.reader) children.append(strategy, login, settings, assist, token);
     root.append(children);
     popup.append(root);
   }
@@ -192,7 +189,8 @@ ${option.description}`);
     if (!collections.length) throw new Error("请先在左侧选择至少一个普通分类文件夹（Collection）。");
     const scan = await CollectionScanner.scanCollections(collections, recursive);
     const maxBatch = Number(Zotero.Prefs.get(`${PREF_PREFIX}.maxBatch`) || 50);
-    const submitCount = Math.min(scan.missingPDF.length, maxBatch);
+    const fresh = scan.missingPDF.filter(row => !QueueStore.find(row.itemKey,row.libraryID));
+    const submitCount = Math.min(fresh.length, maxBatch);
     const strategy = getRetrievalStrategy();
     const strategyLabel = retrievalStrategyLabel(strategy);
     const summary = [
@@ -202,13 +200,14 @@ ${option.description}`);
       `普通文献：${scan.regular}`,
       `已有 PDF：${scan.withPDF}`,
       `缺少 PDF：${scan.missingPDF.length}`,
+      `已有全文记录：${scan.missingPDF.length-fresh.length}`,
       `无可用标识：${scan.noIdentifier}`,
       `本次最多处理：${submitCount}`,
       `获取策略：${strategyLabel}`
     ].join("\n");
-    if (!scan.missingPDF.length) { Services.prompt.alert(win, PLUGIN_NAME, `${summary}\n\n没有需要补齐的全文。`); return; }
+    if (!fresh.length) { Services.prompt.alert(win, PLUGIN_NAME, `${summary}\n\n没有需要补齐的全文。`); return; }
     if (!Services.prompt.confirm(win, PLUGIN_NAME, `${summary}\n\n开始查找全文吗？`)) return;
-    const result = await this.engine.enqueueMetadata(scan.missingPDF);
+    const result = await this.engine.enqueueMetadata(fresh,false,false,true);
     // The pre-run confirmation above is the only dialog for a Collection task.
     // Follow progress and final counts in FullTextFlow 任务管理.
     if (result.waitingAuth) await AuthWindow.open(win, this.engine);

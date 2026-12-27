@@ -2,7 +2,7 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Literature Flow</title><meta charset="utf-8"/><link rel="stylesheet" href="panel.css"/></head>
 <body>
-<header><span class="eyebrow">LITERATURE FLOW · 0.10.3 PREVIEW</span><h1>文献工作流</h1><p>按评分自动补齐 L1–L3，进度与操作集中在任务表。</p></header>
+<header><span class="eyebrow">LITERATURE FLOW · 0.10.4 PREVIEW</span><h1>文献工作流</h1><p>按评分自动补齐 L1–L3，进度与操作集中在任务表。</p></header>
 <main>
 <section id="automationSection" aria-labelledby="automationHeading">
 <div class="automation-top"><div><h2 id="automationHeading">自动处理文献</h2><p id="automationStatus" class="automation-status" role="status">正在读取状态…</p><p id="automationHint" class="hint"></p></div><button id="automationToggle" class="primary" disabled="disabled">正在读取…</button></div>
@@ -42,8 +42,8 @@
 <section aria-labelledby="fulltextHeading">
 <h2 id="fulltextHeading">全文与 PDF</h2>
 <p id="fulltextStatus" class="queue-state" role="status">正在读取全文队列…</p>
-<div class="buttons"><button id="fulltextTasks">全文任务中心</button><button id="fulltextDuplicates">重复 PDF 与批注</button><button id="fulltextLogin">聚联登录</button></div>
-<p class="hint">勾选下方缺少 PDF 的任务，点击“获取所选全文”。已有全文记录的文献请到全文任务中心处理。额度用尽会保留任务，次日运行时自动重试。</p>
+<div class="buttons"><button id="findSelected" class="primary">找全文</button><button id="fulltextTasks">全文任务中心</button><button id="fulltextDuplicates">重复 PDF 与批注</button><button id="fulltextLogin">聚联登录</button></div>
+<p class="hint" id="fulltextHint">勾选下方缺少 PDF 的任务，点击“获取所选全文”。已有全文记录的文献请到全文任务中心处理。额度用尽会保留任务，次日运行时自动重试。</p>
 </section>
 <section id="queueSection" aria-labelledby="queueHeading">
 <div class="queue-heading"><div><h2 id="queueHeading">任务队列</h2><p id="state" class="queue-state"></p></div><button id="queueRefresh" class="queue-refresh">刷新任务</button></div>

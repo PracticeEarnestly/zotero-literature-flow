@@ -44,7 +44,11 @@ export class FullTextFlowAddon {
   watcher = new AutoWatcher(this.engine);
   menus = new Menus(this.engine);
 
+  reader = false;
+  available = () => false;
   permitted = () => false;
+  batchLimit() { return Math.max(1,Number(Zotero.Prefs.get(PREF_PREFIX+".maxBatch") || 50)); }
+  entry(item: any) { return QueueStore.find(item.key,item.libraryID)?.state; }
   status() {
     const entries = QueueStore.load();
     return { strategy: retrievalStrategyLabel(), active: QueueStore.active().length,
@@ -53,9 +57,9 @@ export class FullTextFlowAddon {
       quota: entries.filter(e=>e.state==="waiting_quota").length,
       failed: entries.filter(e=>e.state==="failed").length };
   }
-  open(action: string) {
-    const win = Zotero.getMainWindow();
-    if (action === "tasks") return TaskManager.open(win,this.engine);
+  open(action: string, win = Zotero.getMainWindow()) {
+    if (!this.available() || (this.reader && action === "login")) throw new Error("请在执行端登录聚联。");
+    if (action === "tasks") return TaskManager.open(win,this.engine,this.reader);
     if (action === "duplicates") return DuplicateManager.open(win);
     if (action === "login") return AuthWindow.open(win,this.engine);
     throw new Error("未知的全文操作");
@@ -65,16 +69,25 @@ export class FullTextFlowAddon {
   }
   async submit(items: any[]) {
     if (!this.permitted()) throw new Error("请先恢复执行端");
-    return this.engine.enqueueItems(items.filter(item=>this.canSubmit(item)),true);
+    const fresh=items.filter(item=>this.canSubmit(item));
+    const result=await this.engine.enqueueItems(fresh,true);
+    result.skipped+=items.length-fresh.length;
+    return result;
   }
 
   hooks = {
     onStartup: async () => {
       await Promise.all([Zotero.initializationPromise, Zotero.unlockPromise, Zotero.uiReadyPromise]);
-      if (!this.permitted()) return;
+      this.engine.enabled = this.permitted;
+      this.menus.reader = this.reader;
+      if (!this.available()) return;
+      if (this.reader) {
+        for (const win of Zotero.getMainWindows()) this.menus.register(win);
+        this.data.initialized = true;
+        return;
+      }
       await AuthManager.initialize();
       if (!this.permitted()) return;
-      this.engine.enabled = this.permitted;
       this.engine.reportLogin = required => this.loginSignal.update(required);
       if (!QueueStore.active().some(e=>e.state==="waiting_auth" || e.state==="waiting_quota"))
         await this.loginSignal.update(false).catch(() => Zotero.debug("FullTextFlow notice unavailable"));
@@ -95,7 +108,7 @@ export class FullTextFlowAddon {
     onShutdown: async () => {
       this.engine.stop();
       this.engine.reportLogin = null;
-      if (this.data.initialized) await this.loginSignal.update(false,true).catch(() => {});
+      if (!this.reader && this.data.initialized) await this.loginSignal.update(false,true).catch(() => {});
       this.watcher.stop();
       this.menus.unregisterAll();
       DuplicateManager.close();
