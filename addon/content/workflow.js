@@ -444,7 +444,8 @@ var LiteratureFlow = (() => {
   async function request(item,stage,source,contract) {
     if(!config.model.trim())throw new Error('review-model-empty');
     const prompt=contract.stages[stage].prompt.replace(/\{\{title\}\}/g,()=>item.title).replace(/\{\{authors\}\}/g,()=>item.authors);
-    const data=await http('/chat/completions',{model:config.model,...contract.parameters,messages:[{role:'system',content:contract.system},{role:'user',content:prompt+'\n\n<Paper>\n'+source.text+'\n</Paper>'}]});
+    const instruction=C.finalStageInstruction(stage,contract);
+    const data=await http('/chat/completions',{model:config.model,...contract.parameters,messages:[{role:'system',content:contract.system+(instruction?'\n\n'+instruction:'')},{role:'user',content:prompt+'\n\n<Paper>\n'+source.text+'\n</Paper>'+(instruction?'\n\n'+instruction:'')}]});
     const choice=data.choices?.[0];
     return {text:choice?.message?.content,finish:choice?.finish_reason,model:data.model,usage:data.usage};
   }

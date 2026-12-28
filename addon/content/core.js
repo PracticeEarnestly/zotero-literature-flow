@@ -126,10 +126,17 @@ var LFCore = (() => {
     if(quote)throw new Error('output-tags-json');
     try{return JSON.parse(result);}catch{throw new Error('output-tags-json');}
   }
+  function finalStageInstruction(stage, pack) {
+    if(stage!=='L3')return '';
+    return '当前是 L3 深度阅读任务。前面的 Round 1–4 仅供内部分析，不能作为最终回复。只输出 Final Summary 的 Deep Reading Note 和末尾 Zotero JSON 标签。最终结果必须包含以下全部章节并逐项提供正文：'+pack.stages.L3.sections.join('；')+'。不要输出 L1、L2 或任何单轮分析。';
+  }
   function validate(response, stage, pack) {
     if (response.finish !== 'stop') throw new Error('output-incomplete: finish_reason must be stop');
     let text=cleanResponseText(response);
     if (!text || /<\/?(think|thinking|reasoning|analysis)\b/i.test(text)) throw new Error('output-empty-or-reasoning');
+    // A specific first-round heading identifies the observed wrong-stage response.
+    // Require the L3 contract to be incomplete so valid notes mentioning Round 1 remain valid.
+    if(stage==='L3' && /^\s*(?:#{1,6}\s*)?(?:L1|Round\s*1)\s*[/：:—-]\s*Scientific Question\s*&\s*Study Architecture\b/i.test(text) && !checkSections(text,pack.stages.L3.sections))throw new Error('output-wrong-stage');
     const blocks = [...text.matchAll(/ZOTERO_TAGS_JSON_START\s*([\s\S]*?)\s*ZOTERO_TAGS_JSON_END/g)],markerCount=(text.match(/ZOTERO_TAGS_JSON_(START|END)/g)||[]).length;
     let parsed;
     if(blocks.length===1 && markerCount===2)parsed=parseTagJSON(blocks[0][1]);
@@ -409,7 +416,7 @@ var LFCore = (() => {
           t={id:this.p.uuid(),logical,scope:item.scope,parent:item.key,itemID:item.id,stage,revision,mode,previous:force && old.note ? [old.note.key] : [],status:'queued',generation:0,attempts:0,contract:this.pack.id};
           this.state.tasks.push(t);
         } else if (t.status==='failed' && (mode==='automatic'||t.response)) break;
-        else if (revive && ['failed','cancelled'].includes(t.status)) {t.archived=false;t.status='queued';t.reason='explicit-retry';t.generation++;t.attempts=0;t.nextAt=0;t.mode=mode;delete t.response;delete t.cachedOnly;}
+        else if (revive && ['failed','cancelled'].includes(t.status)) {t.archived=false;t.status='queued';t.reason='explicit-retry';t.generation++;t.attempts=0;t.nextAt=0;t.mode=mode;delete t.response;delete t.cachedOnly;delete t.wrongStageRetries;}
         if (mode==='manual' && t.mode==='automatic' && !['completed','cancelled'].includes(t.status)) t.mode='manual';
       }
       await this.save();
@@ -449,7 +456,7 @@ var LFCore = (() => {
           }else if(action==='revalidate' && (t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed') && t.response){
             t.status='queued';t.reason='checking-saved-response';t.cachedOnly=true;t.nextAt=0;count++;
           }else if(action==='retry' && (t.status==='failed'||retryReview(t))){
-            t.status='queued';t.reason='explicit-retry';t.generation++;t.attempts=0;t.nextAt=0;delete t.response;delete t.cachedOnly;count++;
+            t.status='queued';t.reason='explicit-retry';t.generation++;t.attempts=0;t.nextAt=0;delete t.response;delete t.cachedOnly;delete t.wrongStageRetries;count++;
           }
         }
         await this.save();return count;
@@ -560,6 +567,13 @@ var LFCore = (() => {
         if(!t)throw e;
         if(t.generation!==generation || ['cancelled','completed'].includes(t.status) || !this.canRun()) return true;
         const reason=e.code || e.message || 'internal-error';
+        // Preserve the rejected response under its generation and retry once.
+        // Saved-response inspection is read-only and must never call the model.
+        if(reason==='output-wrong-stage' && !t.cachedOnly && t.response && !t.wrongStageRetries) {
+          t.wrongStageRetries=1;t.generation++;t.attempts=0;t.status='queued';
+          t.reason='retry-wrong-stage';t.nextAt=0;delete t.response;
+          await this.save();return true;
+        }
         // Only controlled reason codes are persisted; never server bodies or credentials.
         t.reason=/^(waiting|review|output|network|http)-[a-zA-Z0-9-]+/.exec(reason)?.[0] || 'internal-error';
         if(t.mode==='automatic' && /^waiting-(pdf|local-pdf)$/.test(t.reason)) t.holdForPDF=true;
@@ -598,6 +612,6 @@ var LFCore = (() => {
       await this.save();
     }
   }
-  return {stages,escape,visible,rating,target,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
+  return {stages,escape,visible,finalStageInstruction,rating,target,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
 })();
 if (typeof module !== 'undefined') module.exports = LFCore;

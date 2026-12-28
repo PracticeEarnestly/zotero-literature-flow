@@ -399,3 +399,41 @@ test('FINAL SUMMARY L3 must still pass all required sections',()=>{
  n.html+=pack.stages.L3.sections.map(s=>s+'\nEvidence from the paper.').join('\n');
  assert(C.legacyStages(n,pack).includes('L3'));
 });
+
+test('L3 final instruction identifies the final deliverable and leaves other stages unchanged',()=>{
+ const instruction=C.finalStageInstruction('L3',pack);
+ assert.match(instruction,/Final Summary/);
+ for(const heading of pack.stages.L3.sections)assert(instruction.includes(heading));
+ assert.equal(C.finalStageInstruction('L1',pack),'');
+ assert.doesNotThrow(()=>C.validate(output('L3'),'L3',pack));
+});
+
+test('wrong first-round L3 output is saved, retried once and then committed',async()=>{
+ const f=fixture(paper({notes:[note('L1','N1'),note('L2','N2')]}));
+ let calls=0;
+ f.p.request=async()=>++calls===1?{finish:'stop',text:'L1 / Scientific Question & Study Architecture\nFirst round content.'}:output('L3');
+ await f.e.plan(f.item,3);const t=f.e.state.tasks[0];
+ await f.e.step();
+ assert.equal(t.status,'queued');assert.equal(t.reason,'retry-wrong-stage');assert.equal(t.generation,1);
+ assert.equal((await f.p.readResponse(t.id+'-0')).response.text.startsWith('L1 /'),true);
+ await f.e.step();assert.equal(t.status,'completed');assert.equal(calls,2);assert.equal(f.commits,1);
+});
+
+test('repeated wrong-stage output stops after one retry and keeps both responses',async()=>{
+ const f=fixture(paper({notes:[note('L1','N1'),note('L2','N2')]}));
+ let calls=0;f.p.request=async()=>{calls++;return {finish:'stop',text:'L1 / Scientific Question & Study Architecture\nFirst round.'};};
+ await f.e.plan(f.item,3);const t=f.e.state.tasks[0];
+ await f.e.step();await f.e.step();
+ assert.equal(t.status,'failed');assert.equal(t.reason,'output-wrong-stage');assert.equal(calls,2);assert.equal(f.commits,0);
+ assert(await f.p.readResponse(t.id+'-0'));assert(await f.p.readResponse(t.id+'-1'));
+ await f.e.taskAction([t.id],'revalidate');await f.e.step();
+ assert.equal(t.status,'failed');assert.equal(calls,2);
+});
+
+test('wrong-stage retry can be cancelled before another model request',async()=>{
+ const f=fixture(paper({notes:[note('L1','N1'),note('L2','N2')]}));let calls=0;
+ f.p.request=async()=>{calls++;return {finish:'stop',text:'L1 / Scientific Question & Study Architecture\nFirst round.'};};
+ await f.e.plan(f.item,3);const t=f.e.state.tasks[0];await f.e.step();
+ await f.e.taskAction([t.id],'cancel');await f.e.step();
+ assert.equal(t.status,'cancelled');assert.equal(calls,1);assert.equal(f.commits,0);
+});
