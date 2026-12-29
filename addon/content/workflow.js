@@ -541,7 +541,13 @@ var LiteratureFlow = (() => {
     health=LFHealth({Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,bound:key=>!!config.bindings[key],
       selected,isFilePDF,uuid,hash,pdfDigest,acquisitionModule,fulltextAttempts});
     editions=LFEditions({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,bound:key=>!!config.bindings[key],
-      selected,isFilePDF,uuid,hash,acquisitionModule,inspectMinerU,autoExclusion});
+      selected,isFilePDF,uuid,hash,acquisitionModule,inspectMinerU,autoExclusion,
+      comparePages:(...args)=>{
+        const win=Array.from(Services.wm.getEnumerator(null)).find(w=>!w.closed&&
+          w.location.href==='chrome://zotero-literature-flow/content/panel.xhtml'&&typeof w.lfComparePages==='function');
+        if(!win)throw Error('请打开整理面板后再试');
+        return win.lfComparePages(...args);
+      }});
     center=LFCenter({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTimeout,dir,engine,scope,uuid,hash,isFilePDF,
       ft:()=>moduleLink?.module,act:(ids,action,rows)=>api.taskAction(ids,action,rows)});
     await center.start(peer);
@@ -918,6 +924,7 @@ var LiteratureFlow = (() => {
     applyEditions:(...args)=>editions.apply(...args),
     editionHistory:()=>editions.history(),
     undoEdition:id=>editions.undo(id),
+    restoreEditionCaches:id=>editions.restoreCaches(id),
     scanPDFs:(...args)=>health.scan(...args),
     repairBatch:(...args)=>health.repairBatch(...args),
     async migratePDF(win,token,id,fromDisk,confirmAnnotations,stop){

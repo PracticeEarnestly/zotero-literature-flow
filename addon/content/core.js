@@ -16,21 +16,27 @@ var LFCore = (() => {
     return {value:all.length ? Number(all[0]) : null, status:all.length ? 'valid' : 'unrated', source};
   }
   const target = r => r.status === 'conflict' ? 0 : r.value === 5 ? 3 : r.value >= 2 ? 2 : 1;
-  const supplementaryPDF=name=>/(?:^|[^a-z0-9])(?:supplement(?:ary|al)?|supporting[ _-]+(?:information|material)|appendix|online[ _-]+resource|suppl?\d*|mmc\d+|esm\d+)(?:[^a-z0-9]|$)|补充(?:资料|材料|信息)|附录|supp[0-9]+\.pdf$/i.test(name||'');
+  const supplementaryPDF=name=>/(?:^|[^a-z0-9])(?:supplement(?:ary|al)?|supporting[ _-]+(?:information|material)|appendix|online[ _-]+resource|suppl?\d*|mmc\d+|(?:mo)?esm\d+|supple|supinfo\d*|si[_-]\d{3}|supplementary[_-]?file\d*|reporting[ _-]summary|peer[ _-]review[ _-]file)(?:[^a-z0-9]|$)|补充(?:资料|材料|信息)|附录|supp[0-9]+\.pdf$/i.test(name||'');
   // Filename hints may exclude a supplement, but never prove publication.
   function edition(c,title,doi){
     const text=(c.text||'').slice(0,4500),head=text.slice(0,1500);
     const excluded=supplementaryPDF(c.name)||supplementaryPDF(c.filename)||
-      /(?:^|\n)\s*(?:supplement(?:ary|al)?\s+(?:data|material|information|figure|table|appendix)|supporting information|correction to|erratum|corrigendum|retraction[: ]|补充(?:材料|资料)|勘误)/i.test(head);
-    const draft=/\b(?:accepted[\s-]+(?:article|manuscript|version)|author(?:'s)?[\s-]+manuscript|pre[\s-]?print|uncorrected proof|journal pre-proof|not peer reviewed)\b|录用稿|预印本|作者手稿/i.test(head);
+      /^\s*(?:\d{1,3}|S\d{1,3})?\s*(?:table\s+S\d+[.:]|fig(?:ure)?\.?\s+S\d+[.:]|support(?:ing)? information)|(?:^|\n)\s*(?:supplement(?:ary|al)?\s+(?:data|material|information|figure|table|appendix)|(?:supporting|support) information|description of additional supplementary files|peer review file|reporting summary|correction to|erratum|corrigendum|retraction[: ]|补充(?:材料|资料)|勘误)/i.test(head);
+    const disclaimer=/\b(?:accepted for publication.{0,190}not (?:yet )?been through|differences between this version and the version of record|prior to (?:copyediting|typesetting)|not the version of record)\b/i.test(head.replace(/\s+/g,' '));
+    const draft=disclaimer||/\b(?:accepted[\s-]+(?:article(?!\s+(?:online|published))|manuscript|version)|author(?:'s)?[\s-]+manuscript|pre[\s-]?print|uncorrected proof|journal pre-proof|not peer reviewed)\b|录用稿|预印本|作者手稿/i.test(head);
     const published=!draft&&/\b(?:version of record|published (?:online|by)|final published version|publisher.s version)\b|正式出版版/i.test(head);
     const compact=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,'');
     const target=compact(title),specific=(String(title).match(/[a-z0-9]+/ig)||[]).length>=5||(String(title).match(/\p{Script=Han}/gu)||[]).length>=10;
     const exact=specific&&compact(text).includes(target);
-    const clean=s=>String(s||'').toLowerCase().trim().replace(/^(?:doi:\s*|https?:\/\/(?:dx\.)?doi\.org\/)/,'').replace(/[.,;]+$/,'');
+    const clean=s=>{
+      let v=String(s||'').toLowerCase().trim().replace(/^(?:doi:\s*|https?:\/\/(?:dx\.)?doi\.org\/)/,'').replace(/[.,;]+$/,'');
+      if(/^10\.3390\//.test(v))v=v.replace(/www\.mdpi\.com(?:\/journal\/[a-z0-9-]+)?$/,'');
+      while(v.endsWith(')')&&v.split(')').length>v.split('(').length)v=v.slice(0,-1);
+      return v;
+    };
     const found=(text.match(/\b10\.\d{4,9}\/[-._;()/:a-z0-9]+/ig)||[]).map(clean);
     const identity=exact&&!!doi&&found.length>0&&found.every(s=>s===clean(doi));
-    return {draft,published,excluded,identity,exact,other:!!found.length&&!identity};
+    return {draft,disclaimer,published,excluded,identity,exact,other:!!found.length&&!identity};
   }
   function acceptedVersionOf(candidate,selected,title,doi){
     const a=edition(candidate,title,doi),b=edition(selected,title,doi);

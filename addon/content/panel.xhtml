@@ -2,7 +2,7 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Literature Flow</title><meta charset="utf-8"/><link rel="stylesheet" href="panel.css"/></head>
 <body>
-<header><h1>Literature Flow <span class="eyebrow">0.14.1</span></h1>
+<header><h1>Literature Flow <span class="eyebrow">0.15.1</span></h1>
 <nav aria-label="工作流导航"><button id="jumpCenter">任务中心</button><button id="jumpFiles">全文与 PDF</button><button id="jumpAuto">自动处理</button><button id="jumpItems">所选文献</button></nav></header>
 <main>
 <section id="diagnosis" hidden="hidden"><h2>工作流诊断</h2><div id="diagnosticRows"></div>
@@ -84,10 +84,10 @@
 <p id="fulltextStatus" class="queue-state" role="status">正在读取全文队列…</p>
 <div class="buttons"><button id="findSelected" class="primary">找全文</button><button id="fulltextTasks">全文任务中心</button><button id="fulltextDuplicates">重复 PDF 与批注</button><button id="fulltextLogin">聚联登录</button></div>
 <details id="pdfEditions" hidden="hidden"><summary>多 PDF 整理 · 正式版、批注和 MinerU 缓存</summary>
-<p class="hint">仅检查个人库本地文件。相同副本和已确认的旧稿移入 Zotero 回收站。批注位置不兼容时新建存档笔记。相同文件的自指目录完全一致时保留一套。损坏副本先备份，字节不同须单独核对。其他笔记、外部批注、绑定来源及未核实缓存保留。清空回收站后不能撤销。</p>
+<p class="hint">仅检查个人库本地文件。相同副本和已确认的旧稿移入 Zotero 回收站。批注位置不兼容时新建存档笔记。文件不同但逐页一致的副本仅供手动整理。带标记的原件须逐项确认保留。自指目录完全一致时保留一套。缓存 ZIP 独立备份，撤销后可补回。损坏副本先备份，字节不同须单独核对。其他笔记、外部批注、绑定来源及未核实缓存保留。清空回收站后不能撤销。</p>
 <div class="buttons"><button id="editionSelection">扫描所选文献或分类</button><button id="editionLibrary">扫描个人文库</button><button id="editionHistory">整理历史与撤销</button><button id="editionStop" hidden="hidden">停止</button></div>
 <p class="hint" id="editionSummary" role="status"></p>
-<div class="buttons" hidden="hidden" id="editionActions"><label class="inline"><input id="editionAll" type="checkbox"/> 全选可整理项</label><button class="primary" id="editionApply" disabled="disabled">整理所选</button></div>
+<div class="buttons" hidden="hidden" id="editionActions"><label class="inline"><input id="editionAll" type="checkbox"/> 全选无需单独确认项</label><button class="primary" id="editionApply" disabled="disabled">整理所选</button></div>
 <div class="tablewrap" id="editionTable" hidden="hidden"><table><thead><tr><th>操作</th><th>文献与保留附件</th><th>处理明细</th></tr></thead><tbody id="editionRows"></tbody></table></div>
 </details>
 <details id="pdfHealth" hidden="hidden"><summary>PDF 健康检查 · 批量修复与备份</summary>
@@ -137,4 +137,4 @@
 </section>
 <p id="message" role="status" aria-live="polite"></p>
 <footer>插件更新由 Zotero 管理。停用插件后仍可阅读已保存的普通笔记。</footer>
-</main><script src="panel.js"></script><script src="health-panel.js"></script><script src="editions-panel.js"></script><script src="dashboard.js"></script></body></html>
+</main><script src="panel.js"></script><script src="health-panel.js"></script><script src="page-check.js"></script><script src="editions-panel.js"></script><script src="dashboard.js"></script></body></html>

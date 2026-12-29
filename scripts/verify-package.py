@@ -15,7 +15,7 @@ with zipfile.ZipFile(p) as z:
         assert update['update_hash']=='sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()
         assert update['update_link'].endswith('/v'+v+'/'+p.name)
     ET.fromstring(z.read('content/panel.xhtml'))
-    for asset in ('panel.css','panel.js','dashboard.js','health-panel.js','editions-panel.js'):
+    for asset in ('panel.css','panel.js','dashboard.js','health-panel.js','page-check.js','editions-panel.js'):
         assert f'{asset}?v={v}'.encode() in z.read('content/panel.xhtml')
     assert z.read('FullTextFlow-LICENSE')==(root/'fulltext/LICENSE').read_bytes()
     assert z.read('content/editions.js') and z.read('content/health.js') and z.read('content/health-panel.js')

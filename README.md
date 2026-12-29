@@ -2,12 +2,13 @@
 
 [从旧版迁移](docs/MIGRATION.md) · [双机配置与提醒](docs/WORKFLOW_0120.md) · [重复 PDF 和批注](docs/PDF_SELECTION_AND_DUPLICATES.md)
 
-**0.14.1 正式版**　[下载安装包](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.14.1/zotero-literature-flow-0.14.1.xpi) · [SHA-256](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.14.1/zotero-literature-flow-0.14.1.xpi.sha256) · [发布说明](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/tag/v0.14.1)
+**0.15.1 正式版**　[下载安装包](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.15.1/zotero-literature-flow-0.15.1.xpi) · [SHA-256](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.15.1/zotero-literature-flow-0.15.1.xpi.sha256) · [发布说明](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/tag/v0.15.1)
 
 Literature Flow 把 PDF、L1、L2、L3 放进同一任务中心。右键文献可检查工作流、恢复附件或找全文。Mac 阅读端可将请求交给 P520，全文获取和自动整理由执行端处理。聚联登录失效时可通过 Hermes 发送飞书提醒，手机验证后自动继续。
 
-- **多 PDF 整理**。优先选用可核实的正式版。相同 PDF 的自动目录只差自身链接时可保留一套。兼容的批注可以合并，版式不同的批注可另存为笔记。历史副本先预览再处理，新增 PDF 自动整理需在执行端单独开启。详见[多 PDF 整理与撤销](docs/PDF_SELECTION_AND_DUPLICATES.md)。
-- **损坏副本保护**。截断副本经备份校验后才移入回收站。只有确认它逐字节匹配完整主文前段并通过保护检查，才允许自动回收。字节不同的候选项须逐份复核。清空回收站后无法撤销。其他插件可能独立清理 MinerU 缓存，请提前备份。
+- **多 PDF 整理**。优先选用可核实的正式版。文件不同但正文相同的候选支持手动逐页比对。单侧有内嵌标记时，须单独确认保留带标记的原文件。相同自指目录保留一套。兼容的批注可以合并，版式不同的批注可另存为笔记。历史副本先预览再处理，新增 PDF 自动整理需在执行端单独开启。详见[多 PDF 整理与撤销](docs/PDF_SELECTION_AND_DUPLICATES.md)。
+- **损坏副本保护**。截断副本经备份校验后才移入回收站。只有确认它逐字节匹配完整主文前段并通过保护检查，才允许自动回收。字节不同的候选项须逐份复核。清空回收站后无法撤销。
+- **MinerU 缓存恢复**。多 PDF 整理会在执行设备独立备份识别出的两侧缓存 ZIP。若其他插件移除了缓存，可在“整理历史与撤销”中先撤销，再点“补回缺失缓存”。
 - **PDF 健康检查与修复**。执行端可按所选文献、分类或个人文库扫描，检查下载完整性，尝试从多个来源修复并保留备份。带批注的截断文件需单篇核对。修复时新增聚联传递与修复失败飞书提醒默认关闭。详见[PDF 恢复说明](docs/PDF_REPAIR.md)。
 
 0.10.0 起已将 FullTextFlow 的全文获取、额度等待和重复 PDF 管理并入 Literature Flow。现有 AI Butler 可保留。详见[历史笔记与全文工作流](docs/FULLTEXT_0100.md)和[上一版工作流](docs/WORKFLOW_092.md)。

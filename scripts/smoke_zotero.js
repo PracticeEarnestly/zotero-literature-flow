@@ -84,6 +84,9 @@ async function testFlow(){
     Zotero.Prefs.set(pref,'zotero_only');
     expect(Zotero.Prefs.get(pref)==='zotero_only','offline acquisition policy');
     await api.resume();await wait(1750);
+    const bytes=await IOUtils.read(dir+'/published.pdf');
+    r.compared=await panel.lfComparePages({bytes,marked:false},{bytes,marked:false},1,()=>false);
+    expect(r.compared===1,'page check');
     try{await testEditions({dir,api,el,r,expect});}catch(e){r.editionError=String(e)+' '+String(e.stack).slice(0,450);}
     await testRecovery({dir,panel,api,el,r,expect,wait});
     expect(!r.editionError,'edition test');
@@ -227,6 +230,15 @@ async function testEditions({dir,api,el,r,expect}){
   expect(!(await api.scanEditions(args)).rows.length,'idempotence');
   await api.undoEdition(action.journal);
   expect(note.deleted&&!draft.deleted&&!copy.deleted&&!removeZip.deleted&&a.parentItemID===copy.id,'edition undo');
+  const again=await api.scanEditions(args);
+  expect(again.rows[0]?.backups===2,'source and destination cache archives');
+  const [second]=await api.applyEditions(again.token,[parent.id]);
+  expect(second.journal&&removeZip.deleted,'repeat trash');
+  await removeZip.eraseTx();
+  await api.undoEdition(second.journal);
+  expect(!draft.deleted&&await api.restoreEditionCaches(second.journal)===1&&
+    await api.restoreEditionCaches(second.journal)===0,'cache restore and idempotence');
+  r.cacheRestored=true;
   r.editionSuccess=true;
   const tree=a=>'<p xmlns="http://www.w3.org/1999/xhtml" id="title"><strong>Contents</strong></p>'+
     '<ul xmlns="http://www.w3.org/1999/xhtml" style="list-style-type: none; padding-left:0px" id="toc">'+

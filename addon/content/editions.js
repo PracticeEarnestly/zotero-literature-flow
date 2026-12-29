@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 // The reading heuristic is deliberately less strict than the trash policy.
 var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,bound,selected,
-  isFilePDF,uuid,hash,acquisitionModule,inspectMinerU,autoExclusion}){
+  isFilePDF,uuid,hash,acquisitionModule,inspectMinerU,autoExclusion,comparePages}){
   const state=engine.state, libraryID=Zotero.Libraries.userLibraryID, previews=new Map();
   const folder=PathUtils.join(dir,'pdf-editions'), keyOf=p=>scope(p.libraryID)+'/'+p.key;
   const tools=()=>acquisitionModule().editionTools();
@@ -58,9 +58,10 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
   async function protectedItem(a,toc=false){
     return a.getNotes(true).length||(!toc&&a.getNote().trim())||a.getTags().length||
       Object.keys(a.getRelations()).length||
+      await Zotero.DB.valueQueryAsync('SELECT 1 FROM itemRelations WHERE object LIKE ? LIMIT 1',['%/items/'+a.key])||
       await Zotero.DB.valueQueryAsync('SELECT 1 FROM itemNotes WHERE itemID<>? AND itemID NOT IN (SELECT itemID FROM deletedItems) AND note LIKE ? LIMIT 1',[a.id,'%'+a.key+'%']);
   }
-  const publisher=a=>/^https:\/\/(?:[a-z0-9-]+\.)*(?:nature\.com|biomedcentral\.com|frontiersin\.org|mdpi\.com|springer\.com|wiley\.com|sciencedirect\.com|cell\.com|oup\.com|tandfonline\.com|bmj\.com|plos\.org|nih\.gov)\//i.test(a.getField('url')||'');
+  const publisher=a=>/^https:\/\/(?:[a-z0-9-]+\.)*(?:nature\.com|biomedcentral\.com|frontiersin\.org|mdpi\.com|springer\.com|wiley\.com|sciencedirect\.com|sciencedirectassets\.com|europepmc\.org|hindawi\.com|cell\.com|oup\.com|tandfonline\.com|bmj\.com|plos\.org|nih\.gov)\//i.test(a.getField('url')||'');
   function filenameMatches(name,title){
     const compact=s=>String(s).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
     const file=compact(name.replace(/\.pdf$/i,'')),paper=compact(title);
@@ -107,7 +108,8 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
       rows.push({...ref(ann),from:a.id,index:row.index,next:row.next});
     }
     const toc=contents(a,parsed.totalPages);
-    return {a,f,path,parsed,desc,edition,rows,toc,protected:!!(await protectedItem(a,!!toc))||await a.hasEmbeddedAnnotations()!==false};
+    const embedded=await a.hasEmbeddedAnnotations();
+    return {a,f,path,parsed,desc,edition,rows,toc,embedded,protected:!!(await protectedItem(a,!!toc))||embedded!==false};
   }
   // Compare actual rendered pages, not just page counts or matching quotes.
   // A missing/unsupported worker method always falls back to a separate note.
@@ -154,7 +156,31 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
       '<blockquote>'+esc(a.annotationText)+'</blockquote><p>'+esc(a.annotationComment)+'</p>'+image+
       '<p>标签 '+esc(a.getTags().map(t=>t.tag).join('、'))+'</p><p>原批注 '+a.key+' · 位置和属性</p><pre>'+esc(JSON.stringify(details))+'</pre>';
   }
-  async function plan(parent,atts,automatic){
+  // Hash-different copies are review-only. Text/metadata only narrow the candidates.
+  async function comparePair(docs,stop){
+    const [keep,src]=[...docs].sort((a,b)=>Number(b.embedded===true)-Number(a.embedded===true)||
+      Number(b.protected)-Number(a.protected)||Number(!!b.toc)-Number(!!a.toc)||
+      b.rows.length-a.rows.length||Number(publisher(b.a))-Number(publisher(a.a)));
+    const count=keep.parsed.totalPages,marked=keep.embedded===true;
+    check(!src.protected&&typeof keep.embedded==='boolean','两侧有标记、引用或受保护内容，保留原件');
+    check(!src.toc||src.toc===keep.toc,'目录不同或仅副本有目录，保留原件');
+    check(marked||keep.protected||!!keep.toc!==!!src.toc||keep.rows.length!==src.rows.length||publisher(keep.a)!==publisher(src.a),
+      '同版候选缺少明确的保留依据');
+    const pages=d=>d.parsed.text.split('\f').map(s=>s.normalize('NFKC').replace(/\s+/g,' ').trim());
+    const a=pages(keep),b=pages(src);
+    check(count>0&&count<=100&&src.parsed.totalPages===count&&a.length===count&&b.length===count&&
+      a.every((t,i)=>t===b[i]),'页数或逐页文字不同，保留各版本');
+    const read=async d=>{
+      const bytes=await IOUtils.read(d.path,{maxBytes:64*1024*1024+1});
+      check(bytes.length<=64*1024*1024&&await tools().digest(d.path)===d.f.sha256);
+      return bytes;
+    };
+    const x=await read(keep),y=await read(src);
+    if(marked)check(x.length>y.length&&y.every((v,i)=>x[i]===v),'未确认批注为原文件的增量保存，保留两份');
+    check(await comparePages({bytes:x,marked},{bytes:y,marked:false},count,stop)===count,'页面核验未完成');
+    return {keep,src,proof:{pages:count,marked}};
+  }
+  async function plan(parent,atts,automatic,stop=()=>false){
     guard(parent,automatic);
     const pdfs=sorted(atts.filter(isFilePDF));
     check(pdfs.length>=2,'没有多份主文 PDF');
@@ -180,6 +206,11 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
       const repeated=[...groups.values()].filter(group=>group.length>1);
       if(repeated.length===1)best=repeated[0][0];
     }
+    let pair=null;
+    if(!automatic&&pdfs.length===2&&docs.length===2&&docs[0].f.sha256!==docs[1].f.sha256&&
+      docs.every(d=>d.edition.exact&&!d.edition.other&&!d.edition.draft)){
+      pair=await comparePair(docs,stop);best=pair.keep;
+    }
     check(best,'无法确认唯一主文，保留各版本');
     const same=docs.filter(d=>d.f.sha256===best.f.sha256);
     check(new Set([...docs,...broken].map(d=>d.f.pathHash)).size===docs.length+broken.length,'附件共用文件路径');
@@ -197,9 +228,9 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     }
     same.sort((a,b)=>Number(b.protected)-Number(a.protected)||Number(!!b.toc)-Number(!!a.toc)||
       Number(!!b.cache)-Number(!!a.cache)||b.rows.length-a.rows.length||Number(publisher(b.a))-Number(publisher(a.a)));
-    const keep=same[0],remove=docs.filter(d=>d!==keep&&!d.protected&&
+    const keep=same[0],remove=pair?[pair.src]:docs.filter(d=>d!==keep&&!d.protected&&
       (d.f.sha256===keep.f.sha256?(!d.toc||d.toc===keep.toc):
-        preferred&&!d.toc&&keep.edition.published&&keep.edition.identity&&d.edition.draft&&d.edition.identity));
+        preferred&&!d.toc&&keep.edition.published&&keep.edition.identity&&d.edition.draft&&!d.edition.disclaimer&&d.edition.identity));
     let damage=null;
     if(broken.length){
       check(broken.length===1&&docs.length===1&&pdfs.length===2&&keep.edition.exact&&!keep.edition.other,
@@ -218,19 +249,34 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     check(remove.length,'存在受保护附件或缺乏正式出版证据，保留各版本');
     const tocKeys=remove.filter(d=>d.toc).map(d=>d.a.key);
     const zips=caches.filter(f=>remove.some(d=>d.a.key===f.source));
+    // The cache owner may erase even a trashed ZIP. Save both sides, including
+    // legacy filename-only matches, but only trash verified source caches.
+    const archives=[];
+    for(const zip of sorted(atts.filter(a=>!a.deleted&&a.attachmentContentType==='application/zip'))){
+      const verified=caches.find(c=>c.key===zip.key);
+      const named=/^LLM-for-Zotero-MinerU-cache-([A-Z0-9]{8})\.zip$/i.exec(zip.attachmentFilename||'')?.[1];
+      const source=verified?.source||named;
+      if(!source||![keep,...remove].some(d=>d.a.key===source))continue;
+      check(!verified||verified.sha256===(await file(zip,parent)).sha256,'缓存已变化');
+      check(!named||named===source,'缓存文件名与来源不一致');
+      if(source!==keep.a.key)check(!await protectedItem(zip)&&!zip.getAnnotations(true).length,'副本缓存有引用或笔记');
+      archives.push({...await file(zip,parent),source,name:zip.attachmentFilename,title:zip.getField('title')});
+    }
+    check(zips.every(z=>archives.some(f=>z.key===f.key&&z.sha256===f.sha256)),'缓存备份清单不完整');
     const files=[keep.f,...remove.map(d=>d.f),...zips];
     check(new Set(files.map(f=>f.pathHash)).size===files.length,'附件共用文件路径');
     const rows=[],parts=[];
     for(const src of remove)for(const row of src.rows){
-      const move=await compatible(src,keep,row);
+      const move=!!pair||await compatible(src,keep,row);
       if(!move)parts.push(await notePart(row,src));
       rows.push({...row,move});
     }
     const html=parts.length?'<h2>不同版式的 PDF 批注存档</h2><p>保留附件 '+keep.a.key+'</p>'+parts.join(''):'';
     check(html.length<90000,'批注存档过大，请人工处理');
-    const record={schema:1,parent:ref(parent),scope:scope(libraryID),title,files,pdfs:remove.length,
+    const equivalence=pair?.proof||null;
+    const record={schema:1,equivalence,archives,parent:ref(parent),scope:scope(libraryID),title,files,pdfs:remove.length,
       rows,damage,tocKeys,original:keep.rows,noteHash:hash(html),automatic,children:parent.getAttachments().slice().sort()};
-    const summary={id:parent.id,title,damage,tocCount:tocKeys.length,keeper:keep.a.key+' · '+keep.desc.filename,
+    const summary={id:parent.id,title,equivalence,backups:archives.length,damage,tocCount:tocKeys.length,keeper:keep.a.key+' · '+keep.desc.filename,
       sources:remove.map(d=>d.a.key),zips:zips.length,moved:rows.length-parts.length,notes:parts.length,
       excluded:pdfs.length-1-remove.length};
     return {record,html,summary,signature:digest(record)};
@@ -252,7 +298,7 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
       try{
         const r=await IOUtils.readJSON(path);
         if(r.schema===1&&r.scope===scope(libraryID)&&r.status!=='aborted')list.push({
-          id:r.id,title:r.title,at:r.at,automatic:r.automatic,status:r.status,pdfs:r.pdfs,damage:r.damage,tocCount:r.tocKeys?.length||0,
+          id:r.id,title:r.title,equivalence:r.equivalence,backups:r.archives?.length||0,at:r.at,automatic:r.automatic,status:r.status,pdfs:r.pdfs,damage:r.damage,tocCount:r.tocKeys?.length||0,
           zips:r.files.length-r.pdfs-1,moved:r.rows.filter(a=>a.move).length,notes:r.rows.filter(a=>!a.move).length});
       }catch{Zotero.debug('[Literature Flow] unreadable PDF organization history');}
     }
@@ -287,7 +333,7 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
         const toc=r.tocKeys?.includes(a.key);
         if(toc){
           const keeper=await lookup(r.files[0].id),tree=contents(a,Infinity);
-          check(tree&&tree===contents(keeper,Infinity)&&f.sha256===r.files[0].sha256,'目录或附件已改变');
+          check(tree&&tree===contents(keeper,Infinity)&&(r.equivalence||f.sha256===r.files[0].sha256),'目录或附件已改变');
         }
         check(!await protectedItem(a,toc),'附件新增引用、笔记或标签');
       }
@@ -301,12 +347,49 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
       await a.save();
     }
   }
-  async function backupDamaged(r){
-    const f=r.files.find(f=>f.key===r.damage.key);
-    const a=await lookup(f.id),src=await a.getFilePathAsync();
-    const dest=PathUtils.join(folder,r.id+'-'+f.key+'.pdf');
+  function archivePath(r,f,ext){
+    pathFor(r.id);
+    check(/^[A-Z0-9]{8}$/.test(f.key));
+    return PathUtils.join(folder,r.id+'-'+f.key+'.'+ext);
+  }
+  async function backup(r,f,ext){
+    const a=await lookup(f.id),src=await a.getFilePathAsync(),dest=archivePath(r,f,ext);
     await IOUtils.copy(src,dest,{noOverwrite:true});
-    check(await tools().digest(dest)===f.sha256,'损坏副本备份校验失败');
+    check(await tools().digest(dest)===f.sha256,'备份校验失败，保留原件');
+  }
+  async function restoreCaches(id){
+    const r=await IOUtils.readJSON(pathFor(id));
+    check(r.id===id&&r.schema===1&&r.scope===scope(libraryID)&&r.status==='restored','请先撤销整理');
+    const parent=await lookup(r.parent.id);guard(parent);
+    return tools().lock(parent,async()=>{
+      let added=0;
+      for(const f of r.archives||[]){
+        guard(parent);
+        const pdf=r.files.slice(0,r.pdfs+1).find(p=>p.key===f.source);
+        const a=pdf&&await lookup(pdf.id);
+        check(parent.key===r.parent.key&&a&&!a.deleted&&a.key===pdf.key&&(await file(a,parent)).sha256===pdf.sha256,'来源 PDF 已更改');
+        const attachments=await lookup(parent.getAttachments(true));
+        const existing=attachments.filter(z=>z.key===f.key||z.attachmentFilename===f.name);
+        if(existing.length){
+          check(existing.length===1&&!existing[0].deleted&&(await file(existing[0],parent)).sha256===f.sha256,'同名缓存已改变或仍在回收站，请人工核对');
+          continue;
+        }
+        check(/^[a-z0-9_. -]{1,200}\.zip$/i.test(f.name)&&!f.name.startsWith('.'),'缓存文件名需要人工核对');
+        const path=archivePath(r,f,'zip');
+        check(await tools().digest(path)===f.sha256,'独立备份已变化，未补回');
+        const temp=PathUtils.join(folder,uuid()),dest=PathUtils.join(temp,f.name);
+        await IOUtils.makeDirectory(temp,{ignoreExisting:false,permissions:0o700});
+        try{
+          await IOUtils.copy(path,dest,{noOverwrite:true});
+          guard(parent);
+          check(await tools().digest(dest)===f.sha256);
+          const z=await Zotero.Attachments.importFromFile({file:dest,parentItemID:parent.id,contentType:'application/zip',title:f.title});
+          check((await file(z,parent)).sha256===f.sha256,'补回后校验异常，请检查附件');
+          added++;
+        }finally{await IOUtils.remove(temp,{recursive:true,ignoreAbsent:true});}
+      }
+      return added;
+    });
   }
   async function commit(parent,{record:r,html},stop){
     const valid=()=>{guard(parent,r.automatic);check(!stop(),'已停止');tools().closed(r.files.map(f=>f.id));};
@@ -314,10 +397,15 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     Object.assign(r,{id:uuid(),at:Date.now(),status:'prepared'});
     await write(r);
     try{
-      if(r.damage)await backupDamaged(r);
+      if(r.damage||r.equivalence)await backup(r,r.files[1],'pdf');
+      for(const f of r.archives){valid();await backup(r,f,'zip');}
       await Zotero.DB.executeTransaction(async()=>{
         valid();
         check(stamp(parent)===r.parent.stamp&&digest(parent.getAttachments().slice().sort())===digest(r.children));
+        for(const {name,title,source,...f} of r.archives){
+          const a=await lookup(f.id);
+          check(a&&!a.deleted&&digest(await file(a,parent))===digest(f),'缓存已变化');
+        }
         await verify(parent,r,false);
         await transfer(r,false);
         if(html){
@@ -345,6 +433,15 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     check(r.id===id&&r.schema===1&&r.scope===scope(libraryID)&&['committed','prepared'].includes(r.status),'无可恢复的操作');
     const parent=await lookup(r.parent.id);guard(parent);
     return tools().lock(parent,async()=>{
+      // A third-party cache cleaner may already have purged the ZIP from
+      // trash. Never skip a PDF or an altered ZIP. Require a verified backup.
+      const recorded=r.files;
+      r.files=recorded.slice(0,r.pdfs+1);
+      for(const f of recorded.slice(r.pdfs+1)){
+        if(await lookup(f.id))r.files.push(f);
+        else check(r.archives?.some(z=>z.key===f.key&&z.sha256===f.sha256)&&
+          await tools().digest(archivePath(r,f,'zip'))===f.sha256,'缺失的缓存没有可用备份');
+      }
       // Hold first so an interruption cannot immediately schedule restored copies.
       (state.editionHolds||={})[keyOf(parent)]=true;
       await engine.save();
@@ -365,13 +462,13 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
           await reload(r);await verify(parent,r,false);guard(parent);
         });
       }catch(e){await reload(r);if(r.note)await (await lookup(r.note.id))?.loadAllData(true);throw e;}
-      r.status='restored';await write(r);
+      r.files=recorded;r.status='restored';await write(r);
     });
   }
   async function scan(args,recursive=false,library=false,progress=()=>{},stop=()=>false){
     tools();
     const items=library?await Zotero.Items.getAll(libraryID,true,false):await selected(args,recursive);
-    const rows=[],signatures=new Map(),token=uuid();
+    const rows=[],signatures=new Map(),token=uuid();let auxiliary=0;
     for(const [i,value] of items.entries()){
       if(stop())break;
       progress(i+1,items.length);
@@ -380,19 +477,25 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
       const atts=await lookup(parent.getAttachments());
       if(atts.filter(isFilePDF).length<2)continue;
       try{
-        const result=await plan(parent,atts,false);
+        const result=await plan(parent,atts,false,stop);
         rows.push(result.summary);signatures.set(parent.id,result.signature);
-      }catch(e){rows.push({id:parent.id,title:parent.getField('title'),reason:reason(e)});}
+      }catch(e){
+        if(e.message==='没有可验证的完整主文，补充材料和勘误保留'){auxiliary++;continue;}
+        rows.push({id:parent.id,title:parent.getField('title'),reason:reason(e)});
+      }
     }
     while(previews.size>=4)previews.delete(previews.keys().next().value);
     previews.set(token,{signatures,at:Date.now()});
-    return {token,rows};
+    return {token,rows,auxiliary};
   }
   async function run(id,signature,automatic,stop,review){
     const parent=await lookup(id);guard(parent,automatic);
     return tools().lock(parent,async()=>{
-      const result=await plan(parent,await lookup(parent.getAttachments()),automatic);
+      const result=await plan(parent,await lookup(parent.getAttachments()),automatic,stop);
       check(result.signature===signature,'扫描后内容发生变化，请重新扫描');
+      if(result.record.equivalence?.marked){
+        check(!automatic&&review?.(result.summary)===true,'未确认保留带标记的原件');
+      }
       if(result.record.damage&&!result.record.damage.prefix){
         check(!automatic&&typeof review==='function'&&review({...result.summary,damage:{...result.summary.damage}})===true,'未单独确认不同版本的损坏文件，已保留');
       }
@@ -464,5 +567,5 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     }
     await engine.save();
   }
-  return {scan,apply,history,undo,setAuto,reconcile,tick};
+  return {scan,apply,history,undo,restoreCaches,setAuto,reconcile,tick};
 };
