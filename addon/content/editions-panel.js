@@ -20,7 +20,7 @@
   async function execute(fn){
     if(busy)return;
     busy=true;stop=false;
-    const set=()=>{for(const id of ['editionSelection','editionLibrary','editionHistory','editionAll'])$(id).disabled=busy;
+    const set=()=>{for(const id of ['linkSelection','linkLibrary','editionSelection','editionLibrary','editionHistory','editionAll'])$(id).disabled=busy;
       for(const b of $('editionRows').querySelectorAll('button,.migration-choice'))b.disabled=busy;
       $('editionStop').hidden=!busy;update();};
     set();
@@ -37,18 +37,20 @@
   }
   function retained(r){
     const area=make('div'),button=make('button'),body=make('div');
-    button.textContent='版本与批注预览';
+    button.textContent=r.linksOnly?'核对笔记链接':'版本与批注预览';
     button.onclick=()=>execute(async()=>{
       body.replaceChildren();button.disabled=true;
       try{
-        const report=await api.analyzeEditions(r.id,stopped);
+        const report=await (r.linksOnly?api.analyzeNoteLinks:api.analyzeEditions)(r.id,stopped);
         const add=(tag,text,dest=body)=>{const el=make(tag);el.textContent=text;dest.appendChild(el);return el;};
-        add('p','预览 · '+(report.preferred?'推荐阅读 '+report.preferred:'阅读版本待定')+'。页码按 PDF 物理页计算，链接仅供核对。');
+        for(const why of report.skipped||[])add('p',why);
+        if(!r.linksOnly)add('p','预览 · '+(report.preferred?'推荐阅读 '+report.preferred:'阅读版本待定')+'。页码按 PDF 物理页计算，链接仅供核对。');
         for(const pdf of new Set(report.repairs.map(v=>v.pdf))){
           const fixes=report.repairs.filter(v=>v.pdf===pdf),box=add('details','');
-          add('summary',pdf+' · 历史链接可改为按页跳转 '+fixes.length+' 个',box);
-          add('p','仅替换失效的批注地址，保留原页码文字、摘录及评论。改后跳转到对应 PDF 页面。',box);
-          const modes={exact:'同页唯一',dash:'连字符差异','same-page':'同页多处匹配'};
+          add('summary',pdf+' · 笔记链接待复核 '+fixes.length+' 个',box);
+          add('p','旧链接改为按页跳转。有效键仅校正页序。结构化引用保留坐标，移除失效键。原显示文字、摘录及评论保留。',box);
+          const modes={exact:r.linksOnly?'全文唯一且标记吻合':'同页唯一',dash:'连字符差异','same-page':'同页多处匹配',
+            repeat:'摘录重复或断行',short:'短摘录，逐项核对',passage:'仅有正文证据',position:'结构化引用，保留原选区',native:'保留有效批注键，校正页序'};
           for(const [mode,name] of Object.entries(modes)){
             const rows=fixes.filter(v=>v.mode===mode);
             if(!rows.length)continue;
@@ -57,10 +59,10 @@
             const choices=rows.map(v=>{
               const label=add('label','',group),input=make('input');label.className='link-repair';
               input.type='checkbox';input.className='migration-choice';
-              label.append(input,'笔记 '+v.note+' · '+v.key+' · 印刷页 '+v.label+' → PDF 第 '+v.page+' 页');
+              label.append(input,'笔记 '+v.note+' · '+v.key+' · 印刷页 '+v.label+' → PDF 第 '+v.page+' 页'+(v.excerpt?' · '+v.excerpt:''));
               return {v,input};
             });
-            if(mode==='exact'){
+            if(mode==='exact'||mode==='native'){
               const toggle=add('button','切换本组全选',group);
               toggle.onclick=()=>{const yes=choices.some(x=>!x.input.checked);for(const x of choices)x.input.checked=yes;};
             }
@@ -69,9 +71,9 @@
               if(!ids.length)return summary('请先选择旧链接。');
               try{
                 const res=await api.repairEditionLinks(report.token,pdf,ids,x=>!stopped()&&confirm(
-                  '将 '+x.notes+' 篇笔记中的 '+x.count+' 个旧链接改为跳转到 '+x.pdf+' 对应页面？可在本机撤销。'),stopped);
-                summary('已修复 '+res.links+' 个按页跳转链接。');
-              }finally{body.replaceChildren();button.textContent='重新预览批注';}
+                  '将 '+x.notes+' 篇笔记中的 '+x.count+' 个引用按「'+name+'」处理？目标 '+x.pdf+'。更改会同步，可在本机撤销。'),stopped);
+                summary('已修复 '+res.links+' 个笔记引用。');
+              }finally{body.replaceChildren();button.textContent=r.linksOnly?'重新核对链接':'重新预览批注';}
             });
           }
         }
@@ -152,6 +154,7 @@
             }finally{body.replaceChildren();button.textContent='重新预览批注';}
           });
         }
+        if(r.linksOnly)return summary('可复核 '+report.repairs.length+' 个引用，跳过 '+report.skipped.length+' 份附件。分组选择，每批后请重新核对。');
         summary(report.pairs.some(p=>p.lines.some(l=>l.canMove))?
           '预览完成。请展开一个迁移方向，冲突项默认跳过。两份 PDF 均保留。':'仅供核对，没有可直接迁移的原生批注。');
       }finally{button.disabled=false;}
@@ -164,6 +167,13 @@
   const reset=()=>{
     $('editionRows').replaceChildren();$('editionActions').hidden=true;$('editionTable').hidden=true;
   };
+  for(const id of ['linkSelection','linkLibrary'])$(id).onclick=()=>execute(async()=>{
+    reset();preview=null;
+    const rows=await api.scanNoteLinks(args,$('recursive').checked,id==='linkLibrary',progress,stopped);
+    for(const r of rows)retained(r);
+    $('editionTable').hidden=!rows.length;
+    summary((stop?'已停止。':'')+'含 PDF 引用的文献 '+rows.length+' 篇，请逐篇核对。正常引用无需处理。');
+  });
   for(const id of ['editionSelection','editionLibrary'])$(id).onclick=()=>execute(async()=>{
     reset();summary('正在扫描本地附件…');
     preview=await api.scanEditions(args,$('recursive').checked,id==='editionLibrary',progress,stopped);

@@ -12,7 +12,7 @@ window.lfComparePages=async function(left,right,count,stop){
     for(let i=0;i<bytes.length;i+=8192){
       const block=tail+String.fromCharCode(...bytes.subarray(i,i+8192));
       requireMatch(!/\/(?:ByteRange|EmbeddedFile|JavaScript|RichMedia|Encrypt|Launch|OCProperties)\b/.test(block)&&
-        (left.inspectOnly||left.layoutOnly||left.migrate||!/\/AcroForm\b/.test(block)),
+        (left.inspectOnly||left.noteLinks||left.layoutOnly||left.migrate||!/\/AcroForm\b/.test(block)),
         '存在签名、表单、图层、嵌入对象或操作，保留原件');
       tail=block.slice(-64);
     }
@@ -143,7 +143,7 @@ window.lfComparePages=async function(left,right,count,stop){
   try{
     const a=await open(left.bytes);
     if(left.inspectOnly)return await embedded(a);
-    if(left.layoutOnly){
+    if(left.layoutOnly||left.noteLinks){
       const pages=[];
       let size=0;
       for(let i=0;i<count;i++){
@@ -155,6 +155,7 @@ window.lfComparePages=async function(left,right,count,stop){
         pages.push({view:p.view,chars:data.chars.map(c=>[c.c,c.rect,!!c.lineBreakAfter])});
         p.cleanup();
       }
+      if(left.noteLinks)return {pages,labels:await a.getPageLabels(),embedded:await embedded(a)};
       return pages;
     }
     const b=await open(right.bytes,right.total??count);

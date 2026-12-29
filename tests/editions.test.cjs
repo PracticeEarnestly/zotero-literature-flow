@@ -441,3 +441,55 @@ test('historical links only fall back to a verified page with matching markup',(
   for(const values of [[src,[m],['ABCDEFGH']],[src,[{...m,page:3}]],[src+src,[m]],[src.replace('well','other'),[m]],[src.replace('p33','p34'),[m]]])
     assert.equal(find(...values).length,0);
 });
+
+test('independent link review requires page evidence, ignores draft and supporting material',()=>{
+  const first=title+' DOI '+doi;
+  assert.ok(C.linkIdentity({},first,title,doi));
+  for(const desc of [{filename:'study_supplement.pdf'},{url:'https://x.org/doi/suppl/study'}])
+    assert.ok(!C.linkIdentity(desc,first,title,doi));
+  for(const text of ['Peer review file\n'+first,'Accepted manuscript '+first,first+'2','10.1111/wrong '+first])
+    assert.ok(!C.linkIdentity({},text,title,doi));
+  const pages=['1','2','3'].map(n=>({view:[0,0,600,800],chars:[[n,[3,4,8,10],true]]}));
+  assert.equal(C.linkPages(pages,null,'18975',[]).size,3);
+  assert.equal(C.linkPages(pages.slice(0,2),null,'',[]).size,0);
+  assert.equal(C.linkPages(pages,['12','13','14'],'12-14',[]).get('13'),2);
+  assert.equal(C.linkPages(pages,['12','13','14'],'12-14',[{index:1,label:'12'}]).size,0);
+  assert.equal(C.linkPages(pages,['12','13','14'],'12-15',[]).size,0);
+});
+test('links keep inequalities, valid annotation keys and displayed page numbers',()=>{
+  const q='Analysis of a long passage with p < 0.01',pdf='ABC12345',key='ABCD1234';
+  const url='zotero://open-pdf/library/items/'+pdf+'?page=21&amp;annotation='+key;
+  const html='<blockquote><span class="highlight">'+q+'</span> <a href="'+url+'">p21</a></blockquote>';
+  const page=C.glyphIndex([...q].map((c,i)=>[c,[i,0,i+1,1]]),[0,0,500,500]);
+  const a={pdf,pages:[page],marks:[],embedded:[{type:'Highlight',index:0,rects:[[0,0,90,1]]}],labels:new Map([['21',1]])};
+  const find=(change={},src=html)=>C.linkCandidates(src,{...a,...change});
+  assert.equal(find()[0].mode,'exact');
+  assert.equal(find({pages:[page,page]})[0].mode,'repeat');
+  assert.equal(find({embedded:[]}).length,0);
+  assert.equal(find({},html.replace('0.01','0.02')).length,0);
+  assert.equal(find({},html+html).length,0);
+  assert.equal(find({pdf:'XXYY1234'}).length,0);
+  assert.equal(find({marks:[{key,label:'21',index:2}]}).length,0);
+  const valid=find({marks:[{key,label:'21',index:0}]});
+  assert.equal(valid[0].mode,'native');
+  assert.equal(C.repairHrefs(html,valid),html.replace('page=21','page=1'));
+  assert.equal(C.repairHrefs(html,find()),html.replace('page=21&amp;annotation='+key,'page=1'));
+});
+test('structured fallback preserves URI, exact position, citation and surrounding note',()=>{
+  const q='Only a correctly positioned passage qualifies',pdf='ABC12345',key='ABCD1234';
+  const page=C.glyphIndex([...q].map((c,i)=>[c,[i,0,i+1,1]]),[0,0,500,500]);
+  const uri='http://zotero.org/users/42/items/'+pdf;
+  const fields={attachmentURI:uri,pageLabel:'21',position:{pageIndex:0,rects:[[0,0,50,1]]},citationItem:{id:123}};
+  const render=v=>'<span class="highlight" data-annotation="'+encodeURIComponent(JSON.stringify(v))+'">“'+q+'”</span> comment';
+  const html=render({...fields,annotationKey:key});
+  const args={pdf,uri,pages:[page],marks:[],embedded:[],labels:new Map([['21',1]])};
+  const fixes=C.linkCandidates(html,args);
+  assert.equal(fixes.length,1);
+  const repaired=C.repairHrefs(html,fixes);
+  assert.equal(repaired,render(fields));
+  assert.equal(C.linkCandidates(repaired,args).length,0);
+  for(const diff of [{marks:[{key}]},{uri:uri+'x'},{labels:new Map()}])
+    assert.equal(C.linkCandidates(html,{...args,...diff}).length,0);
+  for(const text of [html.replace('correctly','incorrectly'),html+html,html.replace('%7B','%XX')])
+    assert.equal(C.linkCandidates(text,args).length,0);
+});

@@ -240,11 +240,88 @@ var LFCore = (() => {
     }
     return out;
   }
+  // Read-only link evidence. It must never authorize attachment operations.
+  function linkPages(pages,labels,range,marks){
+    const n=pages.length,map=new Map(),span=/^([1-9]\d{0,6})\s*[-–—]\s*([1-9]\d{0,6})$/.exec(range);
+    if(span&&+span[2]-span[1]+1!==n)return map;
+    const start=span?+span[1]:1;
+    const numbered=marks.filter(m=>/^[1-9]\d*$/.test(m.label));
+    if(numbered.some(m=>+m.label!==start+m.index))return map;
+    const explicit=labels?.length===n&&labels.every((v,i)=>v===String(start+i));
+    const footer=n>=3&&pages.every(({chars,view},i)=>{
+      const end=chars.slice(0,9).findIndex(c=>c[2]);
+      return end>=0&&chars.slice(0,end+1).map(c=>c[0]).join('')===String(start+i)&&
+        chars[0][1][3]<view[1]+(view[3]-view[1])*.12;
+    });
+    if(!footer&&!(span&&(explicit||new Set(numbered.map(m=>m.index)).size>=2)))return map;
+    return new Map(pages.map((_,i)=>[String(start+i),i+1]));
+  }
+  function linkIdentity(desc,first,title,doi){
+    const evidence=edition({...desc,text:first},title,doi);
+    if(!evidence.exact||evidence.excluded||evidence.draft||!doi)return false;
+    const id=first.match(/10\.\d{4,9}\/[-._;()/:a-z0-9]+/i)?.[0];
+    return id?.replace(/[.,;]+$/,'').toLowerCase()===doi.trim().toLowerCase();
+  }
+  function linkCandidates(html,{pdf,uri,pages,labels,marks,embedded}){
+    if(html.length>500000||!labels.size)return [];
+    const out=[],ids=new Map(marks.map(m=>[m.key,m]));
+    const wrap=t=>t.replace(/(?<=\p{L})[-–](?=\p{L})/gu,'');
+    const region=(page,rects)=>quoteText(pages[page-1].chars.filter(([,r])=>rects.some(([x,y,u,v])=>
+      (r[0]+r[2])/2>=x&&(r[0]+r[2])/2<=u&&(r[1]+r[3])/2>=y&&(r[1]+r[3])/2<=v)).map(c=>c[0]).join(''));
+    const once=(texts,q,page)=>texts.every((t,i)=>i+1===page?
+      t.includes(q)&&t.indexOf(q)===t.lastIndexOf(q):!t.includes(q));
+    const texts=pages.map(p=>quoteText(p.text)),regions=new Map();
+    const uniqueKey=k=>typeof k==='string'&&/^[A-Z0-9]{8}$/.test(k)&&html.split(k).length===2;
+    for(const [block] of html.matchAll(/<blockquote\b[^>]*>[\s\S]*?<\/blockquote>/gi)){
+      const links=[...block.matchAll(/<a href="(zotero:\/\/open-pdf\/library\/items\/([A-Z0-9]{8})\?page=([1-9]\d{0,6})(&(?:amp;)?annotation=([A-Z0-9]{8})))">p(\d+)<\/a>/g)];
+      if(links.length!==1)continue;
+      const [,url,file,label,suffix,key,shown]=links[0],page=labels.get(label);
+      if(file!==pdf||shown!==label||!page||!uniqueKey(key))continue;
+      const base='zotero://open-pdf/library/items/'+pdf+'?page='+page;
+      const mark=ids.get(key);
+      if(mark){
+        if(+label!==page&&mark.index+1===page&&mark.label===label)
+          out.push({key,url,label,page,mode:'native',replacement:base+suffix});
+        continue;
+      }
+      const hit=block.match(/^<blockquote[^>]*>\s*<span class="highlight"[^>]*>((?:[^<]|<(?=\s*\d))+)<\/span>/i);
+      if(!hit)continue;
+      const excerpt=visible(hit[1].replace(/<(?=\s*\d)/g,'&lt;'));
+      const q=quoteText(excerpt);
+      if(q.length<3||q.length>4096||/[\p{Co}\p{Cc}\uFFFD]/u.test(q))continue;
+      if(!regions.has(page))regions.set(page,embedded.filter(a=>a.index===page-1&&
+        ['Highlight','Underline'].includes(a.type)).map(a=>region(page,a.rects)));
+      const at=regions.get(page),same=at.filter(t=>t===q).length;
+      let mode;
+      if(same)mode=same>1?'same-page':q.length<5?'short':once(texts,q,page)?'exact':'repeat';
+      else if(q.length>=24&&at.some(t=>wrap(t)===wrap(q)))mode='dash';
+      else if(q.length>=80&&once(texts.map(wrap),wrap(q),page))mode='passage';
+      if(mode)out.push({key,url,page,label,mode,replacement:base,excerpt:excerpt.slice(0,90)});
+    }
+    // Zotero navigates a structured citation by attachment URI and position.
+    // Remove only an obsolete key. Never substitute a nearby annotation.
+    for(const [,encoded,body] of html.matchAll(/<span class="highlight" data-annotation="([^"]+)">([^<]+)<\/span>/g)){
+      let a;
+      try{a=JSON.parse(decodeURIComponent(encoded));}catch{continue;}
+      const key=a?.annotationKey,page=labels.get(a?.pageLabel),pos=a?.position;
+      if(!uri||a?.attachmentURI!==uri||!uniqueKey(key)||ids.has(key)||!page||
+        pos?.pageIndex!==page-1||Object.keys(pos).some(k=>!['pageIndex','rects'].includes(k))||
+        !Array.isArray(pos.rects)||!pos.rects.length||pos.rects.length>256||
+        !pos.rects.every(r=>Array.isArray(r)&&r.length===4&&r.every(Number.isFinite)&&r[0]<r[2]&&r[1]<r[3]))continue;
+      const q=quoteText(visible(body).replace(/^“|”$/g,''));
+      if(q.length<24||q.length>4096||wrap(region(page,pos.rects))!==wrap(q))continue;
+      delete a.annotationKey;
+      out.push({key,page,label:a.pageLabel,mode:'position',url:encoded,
+        replacement:encodeURIComponent(JSON.stringify(a)),excerpt:visible(body).slice(0,90)});
+    }
+    return out;
+  }
   function repairHrefs(html,rows){
-    for(const {url,replacement} of rows){
-      const old='href="'+url+'"';
+    for(const {url,replacement,mode} of rows){
+      const attr=mode==='position'?'data-annotation':'href';
+      const old=attr+'="'+url+'"';
       if(html.split(old).length!==2)throw Error('旧链接不唯一或已变化');
-      html=html.replace(old,'href="'+replacement+'"');
+      html=html.replace(old,()=>attr+'="'+replacement+'"');
     }
     return html;
   }
@@ -874,6 +951,6 @@ var LFCore = (() => {
       await this.save();
     }
   }
-  return {stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
+  return {stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,linkPages,linkIdentity,linkCandidates,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
 })();
 if (typeof module !== 'undefined') module.exports = LFCore;

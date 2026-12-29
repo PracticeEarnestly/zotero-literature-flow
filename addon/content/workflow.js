@@ -924,6 +924,8 @@ var LiteratureFlow = (() => {
     async taskAction(ids,action,rows){const count=await engine.taskAction(ids,action,rows);for(const t of engine.state.tasks.filter(t=>ids.includes(t.id))){const item=await get(t.itemID);if(item?.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);}return count;},
     migrateEditionAnnotations:(...args)=>editions.migrate(...args),
     repairEditionLinks:(...args)=>editions.repairLinks(...args),
+    scanNoteLinks:(...args)=>editions.scanLinks(...args),
+    analyzeNoteLinks:(id,stop)=>editions.analyze(id,stop,true),
     analyzeEditions:(...args)=>editions.analyze(...args),
     scanEditions:(...args)=>editions.scan(...args),
     applyEditions:(...args)=>editions.apply(...args),

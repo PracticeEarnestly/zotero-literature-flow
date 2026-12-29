@@ -120,6 +120,68 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
   }
   // Review and trash have independent, non-interchangeable authorizations.
   const reviews=new Map();
+  // Separate from edition comparison. Never parse unreferenced or auxiliary files.
+  const referencesPDF=(s,key)=>s.includes('zotero://open-pdf/library/items/'+key+'?')||
+    (s.includes('data-annotation=')&&s.includes('%2Fitems%2F'+key));
+  async function scanLinks(args,recursive,library,progress=()=>{},stop=()=>false){
+    const items=library?await Zotero.Items.getAll(libraryID,true,false):await selected(args,recursive);
+    const rows=[];
+    for(const [i,item]of items.entries()){
+      if(stop())break;
+      progress(i+1,items.length);
+      const p=await lookup(item.id);
+      if(!p?.isRegularItem?.()||p.deleted||p.libraryID!==libraryID||!p.getNotes().length)continue;
+      const notes=(await lookup(p.getNotes())).filter(n=>!n.deleted).map(n=>n.getNote());
+      const files=(await lookup(p.getAttachments())).filter(a=>isFilePDF(a)&&notes.some(s=>referencesPDF(s,a.key)));
+      if(files.length)rows.push({id:p.id,title:p.getField('title'),reason:'引用主文候选 '+files.map(a=>a.key).join('、'),linksOnly:true});
+    }
+    return rows;
+  }
+  async function inspectLinks(id,stop){
+    const parent=await lookup(id);
+    guard(parent);
+    const title=parent.getField('title'),doi=parent.getField('DOI'),range=parent.getField('pages');
+    const notes=(await lookup(parent.getNotes())).filter(n=>!n.deleted),noteRefs=notes.map(ref);
+    const docs=[],repairs=[],skipped=[];
+    for(const a of sorted((await lookup(parent.getAttachments())).filter(isFilePDF))){
+      check(!stop(),'已停止');
+      const pdf=a.key,linked=notes.filter(n=>referencesPDF(n.getNote(),pdf));
+      if(!linked.length)continue;
+      try{
+        const f=await file(a,parent),bytes=await IOUtils.read(await a.getFilePathAsync(),{maxBytes:64*1024*1024+1});
+        check(bytes.length<=64*1024*1024&&tools().markers(bytes));
+        const parsed=await tools().parse(bytes);
+        const desc={text:parsed.text,name:a.getField('title'),filename:a.attachmentFilename,url:a.getField('url')};
+        const e=C.edition(desc,title,doi);
+        check(!e.draft&&!e.excluded&&!C.readingEvidence(desc,title,doi).companion,'另保留辅助文件或稿件');
+        check(parsed.totalPages>0&&parsed.totalPages<=150,'页数不在核对范围');
+        const data=await comparePages({bytes,noteLinks:true},null,parsed.totalPages,stop);
+        const pages=data.pages.map(p=>C.glyphIndex(p.chars,p.view));
+        const first=pages[0].chars.map(([c,,br])=>c+(br?' ':'')).join('');
+        check(C.linkIdentity(desc,first,title,doi),'首页题名或 DOI 不匹配');
+        const marks=[];
+        for(const m of a.getAnnotations()){
+          await m.loadAllData();
+          if(!m.deleted)marks.push({...ref(m),index:JSON.parse(m.annotationPosition).pageIndex,label:m.annotationPageLabel});
+        }
+        const labels=C.linkPages(pages,data.labels,range,marks);
+        check(labels.size,'页码证据不足');
+        const uri=Zotero.URI.getItemURI(a),found=[];
+        for(const n of linked){
+          const candidates=C.linkCandidates(n.getNote(),{pdf,uri,pages,labels,marks,embedded:data.embedded});
+          for(const v of candidates){
+            if(v.mode!=='native'&&await Zotero.DB.valueQueryAsync('SELECT itemID FROM items WHERE libraryID=? AND key=?',[libraryID,v.key]))continue;
+            found.push({...v,note:n.key,pdf});
+          }
+        }
+        check(digest(await file(a,parent))===digest(f),'文件已变化');
+        docs.push({key:pdf,file:f,marks});repairs.push(...found);
+      }catch(e){skipped.push(pdf+' · '+reason(e));}
+    }
+    check(!stop(),'已停止');
+    const report={repairs,pairs:[],skipped};
+    return {parent,report,docs,noteRefs,signature:digest([ref(parent),docs,noteRefs,report])};
+  }
   async function inspect(id,stop){
     const parent=await Zotero.Items.getAsync(id);
     guard(parent);
@@ -267,10 +329,10 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     const signature=digest([ref(parent),docs.map(d=>[d.file,d.marks]),noteRefs,report]);
     return {report,signature,docs,parent,noteRefs};
   }
-  async function analyze(id,stop=()=>false){
-    const {signature,report}=await inspect(id,stop),token=uuid();
+  async function analyze(id,stop=()=>false,linksOnly=false){
+    const {signature,report}=await (linksOnly?inspectLinks:inspect)(id,stop),token=uuid();
     while(reviews.size>=12)reviews.delete(reviews.keys().next().value);
-    reviews.set(token,{id,signature,at:Date.now()});
+    reviews.set(token,{id,signature,linksOnly,at:Date.now()});
     return {...report,token};
   }
   // Compare actual rendered pages, not just page counts or matching quotes.
@@ -769,7 +831,7 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
   }
   async function migrate(token,from,to,selection,confirm,stop=()=>false){
     const saved=reviews.get(token);reviews.delete(token);
-    check(saved&&Date.now()-saved.at<1800000,'批注预览已失效，请重新预览');
+    check(saved&&!saved.linksOnly&&Date.now()-saved.at<1800000,'批注预览已失效，请重新预览');
     check(from!==to&&Array.isArray(selection)&&selection.length&&selection.length<=150,'请指定一个方向并选择批注');
     const choices=new Map(selection.map(v=>[v.key,v.decision]));
     check(choices.size===selection.length,'请勿重复选择批注');
@@ -846,8 +908,16 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
       migrationGuard(parent,r,stop);
       const f=r.files[0],a=await lookup(f.id);
       check(a&&!a.deleted&&isFilePDF(a)&&digest(await file(a,parent))===digest(f),'附件已变化');
-      for(const key of r.keys)check(!await Zotero.DB.valueQueryAsync(
+      for(const key of r.keys){
+        const expected=r.native?.find(x=>x.key===key);
+        if(expected){
+          const m=await lookup(expected.id);
+          check(m&&!m.deleted&&m.key===key&&m.parentItemID===a.id&&stamp(m)===expected.stamp,'原生批注已变化');
+          continue;
+        }
+        check(!await Zotero.DB.valueQueryAsync(
         'SELECT itemID FROM items WHERE libraryID=? AND key=?',[libraryID,key]),'原批注已存在，重新核对');
+      }
       for(const n of r.notes){
         const item=await lookup(n.id);
         check(item?.isNote()&&item.key===n.key&&item.isEditable()&&!item.deleted&&item.parentItemID===parent.id&&
@@ -873,7 +943,7 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     check(saved&&Date.now()-saved.at<1800000&&Array.isArray(selection)&&selection.length&&selection.length<=150,'请重新预览');
     const parent=await lookup(saved.id);guard(parent);
     return tools().lock(parent,async()=>{
-      const {report,docs,signature,noteRefs}=await inspect(parent.id,stop);
+      const {report,docs,signature,noteRefs}=await (saved.linksOnly?inspectLinks:inspect)(parent.id,stop);
       check(signature===saved.signature,'预览已变化');
       const fixes=report.repairs.filter(v=>v.pdf===pdf&&selection.includes(v.note+'/'+v.key));
       check(fixes.length===selection.length&&new Set(selection).size===selection.length,'链接预览不匹配');
@@ -887,7 +957,8 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
       }
       const r={schema:3,kind:'links',id:uuid(),at:Date.now(),scope:scope(libraryID),status:'prepared',
         parent:ref(parent),title:parent.getField('title'),files:[docs.find(d=>d.key===pdf).file],notes,
-        keys:fixes.map(v=>v.key),rows:[],original:[]};
+        keys:fixes.map(v=>v.key),rows:[],original:[],
+        native:docs.find(d=>d.key===pdf).marks.filter(m=>fixes.some(v=>v.mode==='native'&&v.key===m.key)).map(({id,key,stamp})=>({id,key,stamp}))};
       migrationGuard(parent,r,stop);
       check(confirm?.({pdf,count:fixes.length,notes:notes.length})===true,'未确认');
       await write(r);
@@ -1055,5 +1126,5 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     }
     await engine.save();
   }
-  return {scan,analyze,migrate,repairLinks,apply,history,undo,restoreCaches,setAuto,reconcile,tick};
+  return {scan,scanLinks,analyze,migrate,repairLinks,apply,history,undo,restoreCaches,setAuto,reconcile,tick};
 };
