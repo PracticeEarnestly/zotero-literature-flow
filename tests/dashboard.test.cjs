@@ -60,3 +60,9 @@ test('search clears hidden selections and retry all skips out-of-scope stages',a
  $('retryAll').click();await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual(calls,[['retry','token4']]);
 });
+test('a manual PDF review can be refreshed without issuing a model retry',async()=>{
+  const {$,value,choose,check,calls}=await board();
+  value.rows[2].reason='review-pdf-repair-access';value.rows[2].token='repair';
+  await $('reloadBoard').click();choose('boardStages','L2');choose('boardFilters','需处理');check();
+  await $('boardRefresh').click();assert.deepEqual(calls,[['refresh','repair']]);
+});

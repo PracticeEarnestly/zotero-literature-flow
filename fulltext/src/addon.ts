@@ -1,5 +1,7 @@
+import type { RepairOptions } from "./core/PdfSources";
 import { isMainPDF } from "./core/AttachmentDetector";
 import { FlowEngine } from "./core/FlowEngine";
+import { PdfRepair } from "./core/PdfRepair";
 import { AutoWatcher } from "./core/AutoWatcher";
 import { Menus } from "./ui/Menus";
 import { AuthManager } from "./core/AuthManager";
@@ -50,6 +52,12 @@ export class FullTextFlowAddon {
   permitted = () => false;
   batchLimit() { return Math.max(1,Number(Zotero.Prefs.get(PREF_PREFIX+".maxBatch") || 50)); }
   records(){return QueueStore.load();}
+  // Share the downloader lock, PDF parser and annotation checks with the organizer.
+  editionTools() {
+    return { lock: AttachmentGuard.withItemLock.bind(AttachmentGuard), digest: AttachmentGuard.sha256,
+      content: AnnotationMerge.content, closed: AnnotationMerge.assertClosed,
+      capture: RepairAnnotations.capture, parse: PdfVerifier.parsePages, markers: PdfVerifier.hasMarkers };
+  }
   async retryCurrent(entry: any){
     const item=await Zotero.Items.getAsync(entry.itemID);
     if(!item||item.deleted||item.key!==entry.itemKey||item.libraryID!==entry.libraryID||!this.permitted())return false;
@@ -78,12 +86,18 @@ export class FullTextFlowAddon {
     }
     return result.status;
   }
+  async repairAnnotationHash(pdf:any) {
+    for(const a of pdf.getAnnotations(true)) await a.loadAllData();
+    return PdfRepair.annotationHash(pdf);
+  }
+  integrity(path:string) { return PdfVerifier.localIntegrity(path); }
   async checkFile(path: string) {
     // Local PDFs can be smaller than the provider's download threshold.
-    try {
-      const head=await IOUtils.read(path,{maxBytes:1024});
-      return String.fromCharCode(...Array.from(head as Uint8Array)).includes("%PDF-");
-    } catch { return false; }
+    return (await PdfVerifier.localIntegrity(path)) !== "damaged";
+  }
+  async repairDamaged(parent: any, attachment: any, backupDir: string, guard: () => boolean, beforeDownload?: () => Promise<void>, localFile?: string, options?: RepairOptions) {
+    if (!this.permitted() || !guard()) throw new Error("执行端未启用");
+    return PdfRepair.attempt(parent, attachment, backupDir, () => this.permitted() && guard(), beforeDownload, localFile, options);
   }
   entry(item: any) { return QueueStore.find(item.key,item.libraryID)?.state; }
   status() {

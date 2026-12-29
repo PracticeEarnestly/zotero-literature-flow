@@ -20,7 +20,7 @@ function setup(initial: any[], options: any = {}) {
     getRetrievalStrategy: () => "jlss_only",
     JLSSAuthRequiredError: class extends Error {},
     JLSSClient: { submit: async (entry: any) => { submitted.push(entry.itemKey); await options.submit?.(entry); }, listAllTasks: async () => [] },
-    PdfVerifier: { verify: async () => ({ status: options.verification || "verified", reason: "test verification" }) },
+    PdfVerifier: { verifyStructure:async()=>{}, verify: async () => ({ status: options.verification || "verified", reason: "test verification" }) },
     IOUtils: { exists: async (path: string) => path === "existing.pdf" },
     setTimeout: () => 0, clearInterval: () => {}, setInterval: () => 0,
   };

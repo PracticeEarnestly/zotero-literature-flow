@@ -80,8 +80,172 @@ async function testFlow(){
       }
     }
     r.layout=true;
+    const pref='extensions.zotero.fullTextFlow.retrievalStrategy';
+    Zotero.Prefs.set(pref,'zotero_only');
+    expect(Zotero.Prefs.get(pref)==='zotero_only','offline acquisition policy');
+    await api.resume();await wait(1750);
+    try{await testEditions({dir,api,el,r,expect});}catch(e){r.editionError=String(e)+' '+String(e.stack).slice(0,450);}
+    await testRecovery({dir,panel,api,el,r,expect,wait});
+    expect(!r.editionError,'edition test');
     panel.close();r.passed=true;
   }catch(e){r.error=String(e)+' '+String(e.stack).slice(0,450);}
   await IOUtils.writeUTF8(dir+'/check.json',JSON.stringify(r));
   Services.startup.quit(Services.startup.eAttemptQuit);
+}
+
+// All scenarios share one isolated profile and use an offline resolver.
+async function testRecovery({dir,panel,api,el,r,expect,wait}){
+  const A=Zotero.Attachments, chain=[];
+  const httpDownload=Zotero.HTTP.download;
+  const orig={downloadFile:A.downloadFile,downloadFirstAvailableFile:A.downloadFirstAvailableFile,getFileResolvers:A.getFileResolvers};
+  const digest=path=>IOUtils.computeHexDigest(path,'sha256');
+  const before=await digest(dir+'/truncated.pdf'),after=await digest(dir+'/complete.pdf');
+  const create=async(withFile=true)=>{
+    const parent=new Zotero.Item('journalArticle');
+    parent.setField('title','Restoring publication files with reliable document verification');
+    parent.setField('DOI','10.1234/example');await parent.saveTx();
+    const args={selection:[parent.id],collections:[]};
+    if(!withFile)return {parent,args};
+    const file=await A.importFromFile({file:dir+'/truncated.pdf',parentItemID:parent.id});
+    file.setField('url','https://example.invalid/original.pdf');await file.saveTx();
+    return {parent,file,args,path:await file.getFilePathAsync()};
+  };
+  let broken=true;
+  try{
+    Zotero.HTTP.download=A.downloadFile=async()=>{chain.push('original');throw {status:403};};
+    A.getFileResolvers=(_item,methods)=>methods.map(method=>({url:"https://example.invalid/"+method+".pdf",method}));
+    A.downloadFirstAvailableFile=async(methods,path,opts)=>{
+      const url='https://example.invalid/full.pdf';
+      chain.push(methods[0].method);opts.onBeforeRequest(url);
+      if(methods[0].method!=='oa')return false;
+      await IOUtils.copy(dir+(broken?'/truncated.pdf':'/complete.pdf'),path);return {url};
+    };
+    const ctx={Zotero,Components,Services,IOUtils,PathUtils,TextEncoder:panel.TextEncoder,TextDecoder:panel.TextDecoder,setTimeout,clearTimeout};
+    Services.scriptloader.loadSubScriptWithOptions('chrome://zotero-literature-flow/content/fulltext/module.js',{target:ctx,allowUnsafeURL:true});
+    const ft=ctx.LFFullText;ft.permitted=()=>true;
+    try {
+    const {parent}=await create(false);
+    await ft.engine.enqueueItems([parent]);
+    expect(!parent.getAttachments().length&&ft.record(parent)?.state==='failed','truncated import');
+    broken=false;await ft.engine.enqueueItems([parent]);
+    r.downloadGate=parent.getAttachments().length===1&&ft.record(parent)?.state==='done';
+    expect(r.downloadGate,'complete import '+ft.record(parent)?.nativeError);
+    } catch(e){r.gateError=String(e);}
+    const target=await create();
+    chain.length=0;
+    const scan=await api.scanPDFs(target.args,false,false);
+    expect(scan.rows.length===1&&scan.rows[0].id&&!chain.length,'offline scan');
+    const [done]=await api.repairBatch(scan.token,[scan.rows[0].id]);
+    expect(done.reason==='repaired'&&done.pages===1&&await digest(target.path)===after,'repair '+done.reason);
+    r.sources=chain.slice();expect(r.sources.join(',')==='original,doi,url,oa','resolver order');
+    const [entry]=await api.repairHistory();
+    await api.undoRepair(entry.id);expect(await digest(target.path)===before,'undo file');
+    await api.undoRepair((await api.repairHistory())[0].id);
+    r.rollback=await digest(target.path)===after&&target.parent.getAttachments().length===1;
+    expect(r.rollback,'redo file');
+    try {
+    const subject=await create(),a=new Zotero.Item('annotation');
+    a.libraryID=subject.parent.libraryID;a.parentItemID=subject.file.id;
+    a.annotationType='highlight';a.annotationText='Restoring publication files';a.annotationColor='#ffd400';
+    a.annotationComment='Preserve this';a.annotationPageLabel='1';
+    a.annotationPosition=JSON.stringify({pageIndex:0,rects:[[20,717,154,731]]});
+    a.annotationSortIndex='00000|000001|00000';await a.saveTx();
+    const key=a.key;
+    const preview=()=>api.scanPDFs(subject.args,false,false);
+    const s=await preview(),row=s.rows[0];
+    expect(row?.reviewID&&!row.id,'annotated selection '+row?.reason);
+    const link=panel.arguments[0];link.selection=[subject.parent.id];link.collections=[];
+    el('pdfHealth').open=true;
+    await el('scanSelection').onclick();
+    expect(el('healthRows').querySelectorAll('button').length===2&&!el('healthRows').querySelector('input'),'annotated buttons '+el('healthSummary').textContent);
+    let decline;
+    try{await api.migratePDF(panel,s.token,row.reviewID,false,()=>false,()=>false);}
+    catch(e){decline=e.message;}
+    expect(decline==='review-pdf-repair-declined'&&await digest(subject.path)===before,'decline '+decline);
+    const t=await preview();
+    const result=await api.migratePDF(panel,t.token,t.rows[0].reviewID,false,
+      info=>info.count===1&&info.quotes===1&&info.pageNumbers.join(',')==='1'&&info.source==='oa',()=>false);
+    expect(result.count===1&&await digest(subject.path)===after,'migrate');
+    const [record]=await api.repairHistory();
+    expect(record.annotationCount===1,'history');
+    await api.undoRepair(record.id);expect(await digest(subject.path)===before,'annotated undo');
+    await api.undoRepair((await api.repairHistory())[0].id);
+    await a.loadAllData(true);await subject.file.loadAllData(true);
+    r.annotationMigration=await digest(subject.path)===after&&a.parentID===subject.file.id&&a.key===key&&
+      a.annotationComment==='Preserve this'&&subject.file.getAnnotations().length===1&&subject.parent.getAttachments().length===1;
+    expect(r.annotationMigration,'annotation readback');
+    }catch(e){r.migrationError=String(e)+' '+String(e.stack).slice(0,350);}
+    const auto=await create();
+    chain.length=0;
+    await api.action(auto.args,false,'fill',1);
+    for(let i=0;i<60&&await digest(auto.path)!==after;i++)await wait(450);
+    r.automatic=await digest(auto.path)===after&&chain.join(',')==='original,doi,url,oa';
+    expect(r.automatic,'automatic recovery '+chain.join(','));
+    expect(r.downloadGate&&r.annotationMigration,'recovery checks');
+  }finally{Zotero.HTTP.download=httpDownload;Object.assign(A,orig);}
+}
+
+async function testEditions({dir,api,el,r,expect}){
+  expect(!el('autoOrganizePDF').checked&&el('editionSelection').onclick,'organizer UI');
+  const parent=new Zotero.Item('journalArticle');
+  parent.setField('title','Restoring publication files with reliable document verification');
+  parent.setField('DOI','10.1234/example');await parent.saveTx();
+  const attach=file=>Zotero.Attachments.importFromFile({file:dir+'/'+file,parentItemID:parent.id});
+  const keep=await attach('published.pdf'),copy=await attach('published.pdf'),draft=await attach('accepted.pdf');
+  keep.addTag('Keep');await keep.saveTx();
+  async function annotate(src){
+    const a=new Zotero.Item('annotation');a.libraryID=parent.libraryID;a.parentItemID=src.id;
+    a.annotationType='highlight';a.annotationText='Restoring';a.annotationColor='#ffd400';
+    a.annotationComment='Preserve <this> & details';a.annotationPageLabel='1';
+    a.annotationPosition=JSON.stringify({pageIndex:0,rects:[[20,20,100,44]]});
+    a.annotationSortIndex='00000|000001|00000';await a.saveTx();return a;
+  }
+  const a=await annotate(copy),b=await annotate(draft);
+  async function cache(key){
+    const filename=key+'.zip';
+    const zip=Components.classes['@mozilla.org/zipwriter;1'].createInstance(Components.interfaces.nsIZipWriter);
+    zip.open(Zotero.File.pathToFile(dir+'/'+filename),0x04|0x08|0x20);
+    const entries={'_llm_source.json':{kind:'llm-for-zotero/mineru-cache-source',version:2,parentItemKey:parent.key,attachmentKey:key},
+      'manifest.json':{totalPages:1},'content_list.json':[{page_idx:0}],'full.md':'Synthetic full text'};
+    for(const [name,value] of Object.entries(entries)){
+      const path=dir+'/'+name;
+      await IOUtils.writeUTF8(path,JSON.stringify(value));
+      zip.addEntryFile(name,0,Zotero.File.pathToFile(path),false);
+    }
+    zip.close();return attach(filename);
+  }
+  const removeZip=await cache(draft.key),keepZip=await cache(keep.key),otherZip=await cache('OTHERKEY');
+  const args={selection:[parent.id],collections:[]};
+  const preview=await api.scanEditions(args);
+  r.editionPreview=preview.rows;
+  expect(preview.rows[0]?.notes===1&&preview.rows[0]?.moved===1&&preview.rows[0]?.zips===1,'edition preview');
+  const [action]=await api.applyEditions(preview.token,[parent.id]);
+  expect(action.journal,'edition action '+action.reason);
+  const note=Zotero.Items.get(parent.getNotes()[0]);
+  expect(!keep.deleted&&copy.deleted&&draft.deleted&&removeZip.deleted&&!keepZip.deleted&&!otherZip.deleted,'trash');
+  expect(a.parentItemID===keep.id&&b.parentItemID===draft.id&&note.getNote().includes('&lt;this&gt;'),'annotation preservation');
+  expect(!(await api.scanEditions(args)).rows.length,'idempotence');
+  await api.undoEdition(action.journal);
+  expect(note.deleted&&!draft.deleted&&!copy.deleted&&!removeZip.deleted&&a.parentItemID===copy.id,'edition undo');
+  r.editionSuccess=true;
+  const tree=a=>'<p xmlns="http://www.w3.org/1999/xhtml" id="title"><strong>Contents</strong></p>'+
+    '<ul xmlns="http://www.w3.org/1999/xhtml" style="list-style-type: none; padding-left:0px" id="toc">'+
+    '<li><a href="zotero://open-pdf/0_'+a.key+'/1">Introduction</a></li></ul>';
+  for(const v of [keep,copy]){v.setNote(tree(v));await v.saveTx();}
+  draft.setNote('Manual note');await draft.saveTx();
+  const toc=await api.scanEditions(args);
+  expect(toc.rows[0]?.tocCount===1&&toc.rows[0]?.sources.length===1,'directory preview '+JSON.stringify(toc.rows));
+  const [same]=await api.applyEditions(toc.token,[parent.id]);
+  expect(same.journal&&copy.deleted&&!draft.deleted&&keep.getNote().includes(keep.key),'directory recovery '+same.reason);
+  await api.undoEdition(same.journal);
+  expect(!copy.deleted&&copy.getNote().includes(copy.key),'directory undo');r.contents=true;
+  const paper=new Zotero.Item('journalArticle');
+  paper.setField('title',parent.getField('title'));paper.setField('DOI',parent.getField('DOI'));await paper.saveTx();
+  const full=await Zotero.Attachments.importFromFile({file:dir+'/complete.pdf',parentItemID:paper.id});
+  const part=await Zotero.Attachments.importFromFile({file:dir+'/truncated.pdf',parentItemID:paper.id});
+  const broken=await api.scanEditions({selection:[paper.id],collections:[]});
+  expect(broken.rows[0]?.damage?.prefix,'prefix preview '+JSON.stringify(broken.rows));
+  const [trashed]=await api.applyEditions(broken.token,[paper.id]);
+  expect(trashed.journal&&part.deleted&&!full.deleted,'prefix removal '+trashed.reason);
+  await api.undoEdition(trashed.journal);expect(!part.deleted&&!full.deleted,'prefix undo');r.damaged=true;
 }

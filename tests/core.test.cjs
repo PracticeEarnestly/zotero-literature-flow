@@ -226,9 +226,9 @@ test('complete L3 without tag markers recovers only its explicit evidence tag',(
 async function cachedFailure(f,reason='output-tags-json',response=withTags('{“evidence": [“Evidence:E2”]}')){await f.e.plan(f.item,1);const t=f.e.state.tasks[0];t.status='failed';t.reason=reason;t.attempts=1;t.response=await f.p.writeResponse(t.id,t.generation,{response,input:await f.p.input(),generation:t.generation,contract:pack.id,dependencies:[]});return t;}
 test('validator upgrade rechecks saved output failures exactly once without inference',async()=>{
  const f=fixture(),t=await cachedFailure(f,'output-missing-sections',output('L1'));
- await f.e.recover();assert.equal(f.e.state.validatorRevision,1);assert.equal(t.status,'queued');assert.equal(t.cachedOnly,true);
+ await f.e.recover();assert.equal(f.e.state.validatorRevision,2);assert.equal(t.status,'queued');assert.equal(t.cachedOnly,true);
  await f.e.step();assert.equal(t.status,'completed');assert.equal(f.calls,0);
- const bad=fixture(),failed=await cachedFailure(bad,'output-tags-boundary',{text:'still invalid',finish:'stop'});bad.e.state.validatorRevision=1;
+ const bad=fixture(),failed=await cachedFailure(bad,'output-tags-boundary',{text:'still invalid',finish:'stop'});bad.e.state.validatorRevision=2;
  await bad.e.recover();assert.equal(failed.status,'failed');
 });
 test('revalidate saved tags commits once without inference or generation changes',async()=>{
@@ -436,4 +436,24 @@ test('wrong-stage retry can be cancelled before another model request',async()=>
  await f.e.plan(f.item,3);const t=f.e.state.tasks[0];await f.e.step();
  await f.e.taskAction([t.id],'cancel');await f.e.step();
  assert.equal(t.status,'cancelled');assert.equal(calls,1);assert.equal(f.commits,0);
+});
+
+test('L2 accepts the observed Mechanical Chain heading but still requires its prose',()=>{
+ const r=output('L2');r.text=r.text.replace('## Mechanistic Chain','## Mechanical Chain');
+ assert.doesNotThrow(()=>C.validate(r,'L2',pack));
+ r.text=r.text.replace('## Mechanical Chain\nEvidence from the paper.','## Mechanical Chain\n');
+ assert.throws(()=>C.validate(r,'L2',pack),/output-missing-sections/);
+});
+
+test('tag recovery handles one observed malformed tissue key and rejects ambiguous JSON',()=>{
+ const r=output('L1');r.text=r.text.replace('"unsafe":','\n_tissue": ["Tissue:Synovium"],\n"unsafe":');
+ assert.doesNotThrow(()=>C.validate(r,'L1',pack));
+ r.text=r.text.replace('_tissue":', '"tissue": [],\n_tissue":');
+ assert.throws(()=>C.validate(r,'L1',pack),/output-tags-json/);
+});
+
+test('publisher supplement number is excluded while similarly named primary PDFs remain eligible',()=>{
+ assert.equal(C.supplementaryPDF('annrheumdis-2020-217309supp001.pdf'),true);
+ assert.equal(C.supplementaryPDF('suppression of inflammation.pdf'),false);
+ assert.equal(C.supplementaryPDF('Watad et al_2020_Normal human enthesis.pdf'),false);
 });

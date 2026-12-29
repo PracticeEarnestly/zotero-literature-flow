@@ -18,7 +18,7 @@
 - Mac 配对期间禁止切成第二执行端。两端应同步升级 bridge.py 和插件。未变化的快照只传输心跳和版本。收到操作成功回执时已发布对应队列更新。
 - 旧分类自动补全文也会等待两分钟，并复核同步、已有附件、排除和分类变化。对于下载后尚未核实的 PDF，阅读时会利用全文索引再次识别明显不符。识别是启发式检查，引用、扫描件和译文仍可能影响判断。
 - 取消自动清理 PDF。手动清理、合并批注、撤销、恢复缺失附件见[附件处理说明](PDF_SELECTION_AND_DUPLICATES.md)。
-- 可用 `python3 scripts/smoke_zotero.py /path/to/zotero` 在独立的临时配置验证右键入口、重复 PDF、合并批注、撤销与模拟附件同步。此检查会启动单独的 Zotero 进程，使用合成数据，成功时清理临时配置。
+- 先运行 `npm run check`、`npm test`、`python3 -m unittest discover -s scripts -p "test_*.py"`、`npm run build` 和 `python3 scripts/verify-package.py`。通过后按需运行一次 `python3 scripts/smoke_zotero.py /path/to/zotero`。临时配置关闭 `extensions.zotero.firstRun` 和 `extensions.zotero.firstRun2`，一次启动合并验证菜单与布局、重复 PDF、批注合并与撤销、模拟附件同步、下载拦截、多来源修复、自动修复、带批注迁移及回滚。使用合成数据和模拟下载，成功后清理临时配置。
 
 ## 日常操作
 

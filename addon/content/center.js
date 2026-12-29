@@ -42,7 +42,7 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
       const live=!!item&&!item.deleted&&item.key===t.parent&&item.libraryID===library();
       const token=taskToken(identity,t);
       rows.push({pdf:live?attachment(item):null,key:t.parent,title:live?title(item,t.parent):t.parent,stage:t.stage,state:t.status,
-        id:t.id,generation:t.generation,token,available:live,archived:!!t.archived,reason:t.reason,fetchProblem:t.fetchProblem,hold:!!t.holdForPDF&&s.resumePDF===false,attempts:t.attempts,
+        id:t.id,generation:t.generation,token,available:live,archived:!!t.archived,reason:t.reason,pdfRetryAt:t.pdfRetryAt,fetchProblem:t.fetchProblem,hold:!!t.holdForPDF&&s.resumePDF===false,attempts:t.attempts,
         history:t.history||[],calls:(t.calls||[]).map(c=>({at:c.at,result:c.result,ms:c.ms}))});
     }
     for(const e of module?.records?.()||[]){
@@ -112,7 +112,7 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
   }
   function metrics(snapshot){
     const prefs=engine.state.alerts||{};
-    const active=['alertQuota','alertModel','alertOffline','alertDelayed','alertDaily'].filter(k=>prefs[k]===true);
+    const active=['alertQuota','alertModel','alertOffline','alertDelayed','alertRepair','alertDaily'].filter(k=>prefs[k]===true);
     if(!active.length)return;
     const {rows,at}=snapshot,today=new Date(at).setHours(0,0,0,0);
     const delayed=new Set(),done=new Set(),failed=new Set();
@@ -125,7 +125,9 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
       }
       if(!finished(r.state)&&!['waiting_quota','waiting_auth','review'].includes(r.state)&&at-stamp>=86400000)delayed.add(r.key);
     }
-    return {active,paused:snapshot.paused,quota:snapshot.quota||0,model:snapshot.until>at,
+    const repairs=new Set(rows.filter(r=>r.available && !r.archived && r.state==='waiting' &&
+      /^review-pdf-repair-(limit|delivery)$/.test(r.reason)).map(r=>r.key));
+    return {active,repairs:repairs.size,paused:snapshot.paused,quota:snapshot.quota||0,model:snapshot.until>at,
       delayed:delayed.size,done:done.size,failed:failed.size};
   }
   let publishing=Promise.resolve(),claiming=false;

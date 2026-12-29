@@ -3,3 +3,5 @@ declare const IOUtils: any;
 declare const Services: any;
 declare const Components: any;
 declare const APP_SHUTDOWN: any;
+
+declare const PathUtils: any;

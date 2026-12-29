@@ -9,6 +9,32 @@ import tempfile
 import zipfile
 
 
+def article(edition=None):
+    """One-page synthetic article, padded before the trailer for truncation tests."""
+    lines = ["Restoring publication files with reliable document verification", "DOI 10.1234/example",
+             "Synthetic sample for full text repair and annotation integrity verification."]
+    if edition:
+        lines.insert(0, edition)
+    stream = b"BT /F1 12 Tf 20 720 Td 20 TL " + b" T* ".join(
+        b"(" + line.encode() + b") Tj" for line in lines) + b" ET"
+    data = b"%PDF-1.4\n" + b"% unused padding for test\n" * 440
+    offsets = []
+    for index, obj in enumerate([
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ], 1):
+        offsets.append(len(data))
+        data += f"{index} 0 obj\n".encode() + obj + b"\nendobj\n"
+    pos = len(data)
+    data += b"xref\n0 6\n0000000000 65535 f \n"
+    for offset in offsets:
+        data += f"{offset:010d} 00000 n \n".encode()
+    return data + f"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{pos}\n%%EOF\n".encode()
+
+
 def fixture():
     # Original one-page PDF with an empty page and valid cross-reference table.
     data = b"%PDF-1.4\n"
@@ -42,11 +68,15 @@ def main():
     prefs = {
         "extensions.zotero.useDataDir": True, "extensions.zotero.dataDir": str(profile / "data"),
         "extensions.zotero.httpServer.enabled": False, "extensions.zotero.sync.autoSync": False,
-        "extensions.zotero.firstRun": False, "extensions.zotero.integration.skipInstallation": True,
-        "extensions.autoDisableScopes": 0, "app.update.auto": False,
+        "extensions.zotero.firstRun": False, "extensions.zotero.firstRun2": False, "extensions.zotero.integration.skipInstallation": True,
+        "extensions.update.enabled": False, "extensions.autoDisableScopes": 0, "app.update.auto": False,
     }
     (profile / "user.js").write_text("".join(f'user_pref("{k}",{json.dumps(v)});\n' for k,v in prefs.items()))
     (profile / "fixture.pdf").write_bytes(fixture())
+    (profile / "published.pdf").write_bytes(article("Version of Record"))
+    (profile / "accepted.pdf").write_bytes(article("Accepted Manuscript"))
+    (profile / "complete.pdf").write_bytes(article())
+    (profile / "truncated.pdf").write_bytes(article()[:-70])
     shutil.copy(package, profile / "extensions/literatureflow@zotero.local.xpi")
     manifest.update(name="LF isolated check", version="1.0")
     manifest["applications"]["zotero"]["id"] = "lf-check@zotero.local"

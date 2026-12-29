@@ -9,6 +9,42 @@ const taskLabels={queued:'排队中',running:'正在处理',waiting:'等待中',
 const reasonLabels={'review-protected-summary':'原笔记含历史摘要，已阻止覆盖。请先核对原文。','review-combined-note-format':'综合笔记结构已改变，请先核对','review-note-changed':'笔记同时被修改，已停止写入','review-conflicting-notes':'存在重复或冲突的笔记，请核对','review-prerequisite':'前一级结果需核对，已停止后续生成','output-tags-json':'标签格式无法解析；可先检查已存结果','output-tags-boundary':'标签区块缺失或边界异常；可先检查已存结果','output-missing-sections':'缺少必需章节；可先检查已存结果','checking-saved-response':'正在检查已存结果（不调用模型）','review-saved-response-missing':'已存结果缺失，需核对后重新请求','review-source-changed':'全文来源发生变化，核对后可重新请求','review-pdf-binding-missing':'绑定的主文 PDF 已不存在，请重新选择来源','pdf-added-recheck':'已添加 PDF，排队检查文件','waiting-pdf':'条目下缺少 PDF 附件','waiting-local-pdf':'PDF 尚未下载','waiting-fulltext-coverage':'全文索引不完整','waiting-fulltext-cache':'尚无全文缓存','waiting-stale-index':'全文索引需更新','waiting-main-pdf-selection':'需选择主文 PDF','waiting-prerequisite':'等待前一级结果','waiting-fulltext-too-long':'全文超出长度限制',paused:'队列已暂停',user:'已由你取消','rating-lowered':'评分降低','automation-disabled':'自动化已关闭','automation-excluded':'符合自动排除规则','explicit-retry':'等待重试'};
 reasonLabels['output-wrong-stage']='模型返回了第一轮分析，未生成 L3 最终结果；可检查已存结果或重新请求。';
 reasonLabels['retry-wrong-stage']='模型返回了第一轮分析，正在自动安排一次重试。';
+Object.assign(reasonLabels,{
+  'waiting-pdf-repair':'PDF 疑似截断，等待重新检查。',
+  'waiting-pdf-repaired':'已备份并修复 PDF，正在复查全文索引。',
+  'review-pdf-repair-restored':'已恢复原件，暂停自动替换。需要时请在 PDF 健康检查中重新勾选。',
+  'review-pdf-repair-blocked':'该文献有待核对或进行中的全文任务，暂不替换。',
+  'review-pdf-repair-delivery':'聚联传递失败或超时，已停止提交。请核对全文记录。',
+  'waiting-pdf-repair-delivery':'聚联正在处理修复请求，将自动复查。',
+  'waiting-pdf-repair-quota':'聚联额度不足，保留修复请求，稍后自动检查。',
+  'waiting-pdf-repair-login':'请在执行端验证聚联登录，修复任务已保留。',
+  'waiting-pdf-repair-open':'请关闭 PDF 阅读器，任务会自动复查。',
+  'waiting-pdf-repair-sync':'Zotero 正在同步，结束后自动复查。',
+  'waiting-pdf-repair-changed':'附件或任务有变化，等待重新检查。',
+  'waiting-pdf-repair-network':'下载失败，已安排重试。',
+  'waiting-pdf-repair-incomplete':'下载文件不完整，已安排重试。',
+  'review-pdf-repair-access':'下载地址拒绝访问或已失效。请用浏览器下载同版全文，在执行端选择 PDF。',
+  'review-pdf-repair-file':'候选文件不完整或超过 64 MiB，未替换。',
+  'review-pdf-repair-disabled':'已关闭自动修复。请手动补齐 PDF 或在执行端开启。',
+  'review-pdf-repair-url':'未找到可用的下载地址。请核对 DOI、条目和附件网址。',
+  'review-pdf-repair-prefix':'原件过短或缺少 PDF 文件头，无法核对版本。请手动补齐。',
+  'review-pdf-repair-protected':'仅支持可编辑文库中的托管 PDF。请核对附件权限。',
+  'review-pdf-repair-notes':'已保护批注或笔记。请在「全文与 PDF → PDF 健康检查」中扫描后单独核对。',
+  'review-pdf-repair-declined':'已取消迁移，原件与批注未更改。需要时请重新扫描。',
+  'review-pdf-repair-annotations':'批注与之前的记录不一致，操作已停止。请核对后重新扫描。',
+  'review-pdf-repair-position':'批注页码、位置或引文无法与候选文件对应，已保留原件。',
+  'review-pdf-repair-embedded':'无法排除 PDF 内嵌批注，暂不迁移。',
+  'review-pdf-repair-version':'下载版本与原件字节不符，未替换。请核对主文。',
+  'review-pdf-repair-worker':'当前 Zotero 无法预检临时 PDF，未替换。',
+  'review-pdf-repair-parse':'未能完整读取下载文件的正文，未替换。请核对 PDF。',
+  'review-pdf-repair-identity':'未能确认 DOI 或题名，未替换。请核对条目和原地址。',
+  'review-pdf-repair-backup':'原文件备份校验失败，未替换。请检查磁盘。',
+  'review-pdf-repair-concurrent':'附件或备份与记录不一致，已停止操作。请人工核对。',
+  'review-pdf-repair-storage':'本地文件操作异常，请核对附件、备份和磁盘空间。',
+  'review-pdf-repair-limit':'下载已尝试 3 次。请修正附件网址或手动补齐后复查。'
+});
+const repairWaiting=t=>t.status==='waiting'&&/^(waiting|review)-pdf-repair-/.test(t.reason||'');
+const repairTime=t=>t.pdfRetryAt&&t.status==='waiting'?' 下次检查不早于 '+new Date(t.pdfRetryAt).toLocaleString():'';
 reasonLabels['eligibility-lost']='条目失效或不再符合执行条件';
 Object.assign(reasonLabels,{
   'review-pdf-identity':'PDF 与文献不符，请在全文任务中心核对','review-pdf-damaged':'文件未通过 PDF 结构检查，请核对原件','waiting-pdf-check':'正在核验 PDF',
@@ -136,7 +172,7 @@ $('fillGaps').addEventListener('click',async()=>{
   try{const n=await api.fillAudit(rows);await refreshQueue();await checkGaps();$('auditSummary').textContent='已新增 '+n+' 个任务。'+$('auditSummary').textContent;}
   catch(e){$('auditSummary').textContent=e.message;}
 });
-const extraAlerts=['alertQuota','alertModel','alertOffline','alertDelayed','alertDaily'];
+const extraAlerts=['alertQuota','alertModel','alertOffline','alertDelayed','alertRepair','alertDaily'];
 for(const id of extraAlerts)$(id).onchange=async()=>{
   const enabled=$(id).checked;
   try{
@@ -145,9 +181,11 @@ for(const id of extraAlerts)$(id).onchange=async()=>{
     message(enabled?'已开启该类飞书提醒。':'已关闭该类飞书提醒。');
   }catch(e){message(e.message);}finally{await refreshQueue();}
 };
-for(const id of ['autoFetch','resumePDF'])$(id).onchange=async()=>{
+for(const id of ['autoFetch','resumePDF','autoRepairPDF','repairDelivery','autoOrganizePDF'])$(id).onchange=async()=>{
   const enabled=$(id).checked;
   try{
+    if(id==='repairDelivery'&&enabled&&!confirm('允许个人库阅读任务在其他来源均未通过时把 DOI 或 PMID 提交聚联？可能消耗额度。仅 Zotero 策略下不会提交。'))return;
+    if(id==='autoOrganizePDF'&&enabled&&!confirm('仅在个人库新增 PDF 后整理同一条目。完全相同的副本或已核实的旧稿和对应 MinerU 缓存将移入回收站。批注合并或转为笔记。历史条目请手动扫描。开启自动整理？'))return;
     if(id==='autoFetch'&&enabled&&!confirm('仅对今后新增的个人库文献自动找全文。按当前策略可能向聚联发送文献信息并消耗额度。确认开启？'))return;
     await api.pipelineOption(id,enabled);
   }catch(e){message(e.message);}finally{await refreshQueue();}
@@ -208,7 +246,7 @@ function selectionState(){
   $('cancelTasks').disabled=!selectedTasks.size;
   $('acquireMissing').disabled=acquiring||!queueState?.fulltext?.strategy||!rows.some(selectedMissing);
   $('cancelVisibleTasks').disabled=!rows.length;
-  $('refreshTasks').disabled=queueState?.paused||queueState?.role!=='executor'||!rows.some(t=>selectedTasks.has(t.id)&&t.status==='waiting'&&/^waiting-/.test(t.reason||''));
+  $('refreshTasks').disabled=queueState?.paused||queueState?.role!=='executor'||!rows.some(t=>selectedTasks.has(t.id)&&t.status==='waiting'&&/^(waiting-|review-pdf-repair-)/.test(t.reason||''));
   $('retryTasks').disabled=queueState?.paused||queueState?.role!=='executor'||!rows.some(t=>selectedTasks.has(t.id)&&retryable(t));
   $('taskCount').textContent=`${new Set(visible.map(paperKey)).size} 篇 / ${visible.length} 项 · 已选 ${selectedTasks.size} 项`;
   $('queueSection').classList.toggle('has-selection',selectedTasks.size>0);
@@ -218,11 +256,23 @@ async function operateTasks(ids,action){
   if(action==='retry'&&!confirm(`重新请求 ${ids.length} 个任务？将使用当前来源调用模型，已有笔记保留。`))return;
   try{const count=await api.taskAction(ids,action);for(const id of ids)selectedTasks.delete(id);queueSignature='';message(`${action==='cancel'?'已取消':action==='refresh'?'已安排重新检查':action==='revalidate'?'已排队检查已存结果（不调用模型）':'已重新排队'} ${count} 个任务。已有笔记保留。`);await refreshQueue();}catch(e){message(e.message||String(e));}
 }
+const canPickPDF=t=>repairWaiting(t)&&!/-(notes|protected|prefix|worker|sync|open|changed|concurrent)$/.test(t.reason);
+let pickingPDF=false;
+async function pickRepairFile(t){
+  if(pickingPDF || !confirm('为《'+t.title+'》选择同版全文？核验通过后将备份并替换原 PDF，继续原任务。'))return;
+  pickingPDF=true;
+  try{
+    const pages=await api.repairFromFile(window,t.id);
+    if(pages)message('PDF 已修复，共 '+pages+' 页。原件已备份，任务已安排复查。');
+  }catch(e){message(reasonLabels[e.message]||e.message);}
+  finally{pickingPDF=false;await refreshQueue();}
+}
 function needsAttention(t){if(t.archived)return false;return t.status==='failed'||t.status==='waiting'&&(/^(review-|waiting-(pdf|local-pdf|local-markdown|stale-index|fulltext|main-pdf))/.test(t.reason||''));}
 async function showProblem(t){
   const box=$('problemDetails');box.hidden=false;box.textContent='正在检查已保存结果…';box.scrollIntoView({block:'nearest'});
   try{const d=await api.diagnoseTask(t.id),lines=[t.title+' · '+t.stage,reasonLabels[t.reason]||t.reason||'需要处理'];
-    if(!d.saved)lines.push('没有可用的已存模型结果。');
+    if(repairWaiting(t))lines.push('处理后点击“复查 PDF”。复查不会绕过下载间隔。PDF 恢复后，原阅读任务会继续。'+repairTime(t));
+    else if(!d.saved)lines.push('没有可用的已存模型结果。');
     else if(t.reason==='output-missing-sections')lines.push(d.missingSections.length?'缺失或没有正文的必需章节：\n'+d.missingSections.map(x=>'• '+x).join('\n'):'所需章节均可识别；可尝试检查已存结果。');
     else if(t.reason==='review-source-changed'&&d.source){if(d.source.error)lines.push('当前来源：'+(reasonLabels[d.source.error]||d.source.error));else lines.push('PDF 附件：'+(d.source.samePDF?'相同':'不同')+'；已保存 / 当前正文：'+d.source.oldChars+' / '+d.source.currentChars+' 字符。',d.source.same?'正文一致或仅分页符不同；可以检查已存结果。':'正文或来源有变化；核对后可重新请求。');}
     else lines.push('请按任务原因处理；已保存的结果与原有笔记不会被此检查修改。');box.textContent=lines.join('\n');
@@ -232,9 +282,11 @@ function renderProblems(){
   const list=$('problemList'),problems=(queueState?.tasks||[]).filter(needsAttention);list.replaceChildren();$('problemSummary').textContent=problems.length?`${problems.length} 个任务需要关注。可先查看原因和已存结果。`:'目前没有需要处理的任务。';
   $('problemSection').hidden=!problems.length;
   if(problems.length>5)$('problemSummary').textContent=problems.length+' 项需要关注，下方列出前 5 项。点击任务队列的“需处理”查看全部。';
-  for(const t of problems.slice(0,5)){const row=make('div');row.className='problem-row';const info=make('div'),title=make('strong'),reason=make('div');title.textContent=t.title+' · '+t.stage;reason.className='hint';reason.textContent=reasonLabels[t.reason]||t.reason||'需要处理';info.append(title,reason);const actions=make('div');actions.className='buttons';
+  for(const t of problems.slice(0,5)){const row=make('div');row.className='problem-row';const info=make('div'),title=make('strong'),reason=make('div');title.textContent=t.title+' · '+t.stage;reason.className='hint';reason.textContent=(reasonLabels[t.reason]||t.reason||'需要处理')+repairTime(t);info.append(title,reason);const actions=make('div');actions.className='buttons';
     const add=(label,fn,disabled=false)=>{const b=make('button');b.textContent=label;b.disabled=disabled;b.addEventListener('click',fn);actions.appendChild(b);};
     add('查看原因',()=>showProblem(t));const locked=queueState.paused||queueState.role!=='executor';
+    if(canPickPDF(t))add('选择 PDF 修复',()=>pickRepairFile(t),locked);
+    if(repairWaiting(t))add('复查 PDF',()=>operateTasks([t.id],'refresh'),locked);
     if(t.canRevalidate)add('检查已存结果',()=>operateTasks([t.id],'revalidate'),locked);
     if(retryable(t))add('重新请求',()=>operateTasks([t.id],'retry'),locked);
     row.append(info,actions);list.appendChild(row);
@@ -304,7 +356,7 @@ function renderQueue(){
       select(line,[t],'选择 '+t.stage+' '+t.title);
       const info=node(line,'div');
       node(info,'strong',t.stage+' · '+taskLabels[t.status]+' · '+(t.mode==='automatic'?'自动':'手动')+' · 尝试 '+(t.attempts||0)+' 次');
-      node(info,'div',reasonLabels[t.reason]||t.reason||'','hint');
+      node(info,'div',(reasonLabels[t.reason]||t.reason||'')+repairTime(t),'hint');
       if(t.status==='waiting'&&t.nextAt&&/^(network-|http-)/.test(t.reason))node(info,'div','下次尝试不早于 '+new Date(Math.max(t.nextAt,queueState.service?.until||0)).toLocaleString(),'hint');
       for(const call of t.calls||[]){
         const text=[new Date(call.at).toLocaleString(),reasonLabels[call.reason]||call.reason,reasonLabels[call.result]||call.result||'未结束',call.ms==null?'':(call.ms/1000).toFixed(1)+' 秒',call.tokens==null?'Token 未报告':call.tokens+' Token'];
@@ -313,6 +365,8 @@ function renderQueue(){
       const actions=node(line,'div',undefined,'task-actions');
       if(needsAttention(t))buttonFor(actions,'查看原因',()=>showProblem(t));
       if(t.archived)continue;
+      if(canPickPDF(t))buttonFor(actions,'选择 PDF 修复',()=>pickRepairFile(t),locked);
+      if(repairWaiting(t))buttonFor(actions,'复查 PDF',()=>operateTasks([t.id],'refresh'),locked);
       if(t.canRevalidate)buttonFor(actions,'检查结果',()=>operateTasks([t.id],'revalidate'),locked);
       if(retryable(t))buttonFor(actions,'重新请求',()=>operateTasks([t.id],'retry'),locked);
       if(!finished(t))buttonFor(actions,'取消',()=>operateTasks([t.id],'cancel')).classList.add('danger');
@@ -322,8 +376,10 @@ function renderQueue(){
 }
 function renderAutomation(){
   const q=queueState,active=q.role==='executor'&&q.auto&&!q.paused;
+  $('pdfEditions').hidden=q.role!=='executor';
+  $('pdfHealth').hidden=q.role!=='executor';
   $('pipelineOptions').hidden=q.role!=='executor';
-  for(const id of ['autoFetch','resumePDF'])$(id).checked=q[id];
+  for(const id of ['autoFetch','resumePDF','autoRepairPDF','repairDelivery','autoOrganizePDF'])$(id).checked=q[id];
   for(const id of extraAlerts){$(id).checked=!!q.alerts?.[id];$(id).disabled=!q.publishing;}
   $('auditSection').hidden=q.role!=='executor';
   if(!$('auditReport').hidden)$('fillGaps').disabled=!auditRows.length||!q.auto||q.paused||$('checkGaps').disabled;
@@ -418,7 +474,7 @@ $('archiveVisible').addEventListener('click',async()=>{
 });
 $('cancelTasks').addEventListener('click',()=>operateTasks([...selectedTasks],'cancel'));
 $('cancelVisibleTasks').addEventListener('click',()=>{const ids=visibleTasks().filter(t=>!['completed','cancelled'].includes(t.status)).map(t=>t.id);if(ids.length&&(ids.length>1||confirm('取消当前显示的未完成任务？')))operateTasks(ids,'cancel');});
-$('refreshTasks').addEventListener('click',()=>operateTasks((queueState?.tasks||[]).filter(t=>selectedTasks.has(t.id)&&t.status==='waiting'&&/^waiting-/.test(t.reason||'')).map(t=>t.id),'refresh'));
+$('refreshTasks').addEventListener('click',()=>operateTasks((queueState?.tasks||[]).filter(t=>selectedTasks.has(t.id)&&t.status==='waiting'&&/^(waiting-|review-pdf-repair-)/.test(t.reason||'')).map(t=>t.id),'refresh'));
 $('retryTasks').addEventListener('click',()=>operateTasks((queueState?.tasks||[]).filter(t=>selectedTasks.has(t.id)&&retryable(t)).map(t=>t.id),'retry'));
 function button(id,fn){$(id).addEventListener('click',async()=>{const el=$(id);el.disabled=true;try{await fn();await refresh();}catch(e){message(e.message||String(e));}finally{el.disabled=false;}});}
 function preview(action){

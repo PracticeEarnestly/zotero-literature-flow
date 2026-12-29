@@ -14,9 +14,9 @@
     f==='attention'&&problem(r)||f==='failed'&&r.state==='failed'||f==='waiting'&&r.state.startsWith('waiting')||f==='finished'&&ended(r)));
   const eligible=(r,a)=>a==='restore'?r.archived:!r.archived&&(a==='archive'?ended(r)||r.state==='failed':a==='retry'?r.state==='failed'&&r.available:
     a==='cancel'?!ended(r)&&r.state!=='review'&&(r.stage!=='PDF'||r.state!=='failed'):
-    a==='refresh'&&r.available&&r.state==='waiting'&&/^waiting-/.test(r.reason));
+    a==='refresh'&&r.available&&r.state==='waiting'&&/^(waiting-|review-pdf-repair-)/.test(r.reason));
   const label=r=>states[r.state]||r.state;
-  const reason=r=>r.hold?'已关闭自动继续，可手动复查':r.fetchProblem?'自动获取未确认，请检查全文记录':({'native-missing':'Zotero 未找到全文','jlss-failed':'聚联获取失败，详见全文记录','pdf-download':'下载异常，请核对附件'})[r.reason]||reasonLabels[r.reason]||states[r.reason]||r.reason||'';
+  const reason=r=>r.pdfRetryAt&&r.state==='waiting'?(reasonLabels[r.reason]||'PDF 下载暂缓')+' 下次检查不早于 '+time(r.pdfRetryAt):r.hold?'已关闭自动继续，可手动复查':r.fetchProblem?'自动获取未确认，请检查全文记录':({'native-missing':'Zotero 未找到全文','jlss-failed':'聚联获取失败，详见全文记录','pdf-download':'下载异常，请核对附件'})[r.reason]||reasonLabels[r.reason]||states[r.reason]||r.reason||'';
   const time=at=>at?new Date(at).toLocaleString('zh-CN',{hour12:false}):'暂无记录';
   const pageSize=50;
   let page=0;

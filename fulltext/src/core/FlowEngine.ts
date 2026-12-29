@@ -136,7 +136,7 @@ export class FlowEngine {
 
       if (nativeFirst) {
         QueueStore.patch(metadata.itemKey, metadata.libraryID, { state: "native_search", source: null, error: undefined });
-        const nativeResult = await NativeFullText.tryFind(item);
+        const nativeResult = await NativeFullText.tryFind(item, () => this.enabled() && !QueueStore.isCancelled(item.key, item.libraryID));
         if (QueueStore.isCancelled(metadata.itemKey, metadata.libraryID)) {
           if (nativeResult.found && nativeResult.attachmentID) {
             QueueStore.patch(metadata.itemKey, metadata.libraryID, {
@@ -155,11 +155,12 @@ export class FlowEngine {
           try {
             const attachment: any = nativeResult.attachmentID ? Zotero.Items.get(nativeResult.attachmentID) : null;
             const entry = QueueStore.load().find(e => e.libraryID === metadata.libraryID && e.itemKey === metadata.itemKey);
-            if (attachment && entry) verification = await PdfVerifier.verify(attachment, entry);
+            if (nativeResult.verification) verification = nativeResult.verification;
+            else if (attachment && entry) verification = await PdfVerifier.verify(attachment, entry);
           }
           catch (e) {
             verification = {
-              status: "inconclusive",
+              status: "review",
               reason: `Zotero 已获取 PDF，但二次核验未完成：${e instanceof Error ? e.message : String(e)}`
             };
           }
@@ -400,6 +401,7 @@ export class FlowEngine {
       const attachment: any = entry.attachmentID ? Zotero.Items.get(entry.attachmentID) : null;
       const path = await attachment?.getFilePathAsync?.();
       if (!path || !(await IOUtils.exists(path))) { missing++; continue; }
+      try { await PdfVerifier.verifyStructure(path); } catch (_) { missing++; continue; }
       QueueStore.patch(entry.itemKey, entry.libraryID, {
         state: "done", verification: "manual", verificationReason: "用户已人工核对 PDF 并确认与论文一致。",
         error: undefined, diagnosticMessage: undefined, diagnosticLevel: null
@@ -559,7 +561,7 @@ export class FlowEngine {
           const url = await JLSSClient.getDownloadURL(record);
           if (QueueStore.isCancelled(entry.itemKey, entry.libraryID)) continue;
           if (!this.enabled()) break;
-          const result = await PdfImporter.importFromURL(item, entry, url);
+          const result = await PdfImporter.importFromURL(item, entry, url, () => this.enabled());
           if (QueueStore.isCancelled(entry.itemKey, entry.libraryID)) {
             QueueStore.patch(entry.itemKey, entry.libraryID, {
               attachmentID: Number(result.attachment?.id || 0) || undefined,
@@ -622,7 +624,7 @@ export class FlowEngine {
       diagnosticMessage: `${reason}；正在尝试 Zotero 后补。`
     });
 
-    const nativeResult = await NativeFullText.tryFind(item);
+    const nativeResult = await NativeFullText.tryFind(item, () => this.enabled() && !QueueStore.isCancelled(item.key, item.libraryID));
     if (QueueStore.isCancelled(entry.itemKey, entry.libraryID)) {
       if (nativeResult.found && nativeResult.attachmentID) {
         QueueStore.patch(entry.itemKey, entry.libraryID, {
@@ -650,11 +652,12 @@ export class FlowEngine {
     try {
       const attachment: any = nativeResult.attachmentID ? Zotero.Items.get(nativeResult.attachmentID) : null;
       const current = QueueStore.find(entry.itemKey, entry.libraryID);
-      if (attachment && current) verification = await PdfVerifier.verify(attachment, current);
+      if (nativeResult.verification) verification = nativeResult.verification;
+      else if (attachment && current) verification = await PdfVerifier.verify(attachment, current);
     }
     catch (e) {
       verification = {
-        status: "inconclusive",
+        status: "review",
         reason: `Zotero 后补已获取 PDF，但二次核验未完成：${e instanceof Error ? e.message : String(e)}`
       };
     }

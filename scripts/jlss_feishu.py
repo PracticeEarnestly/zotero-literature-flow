@@ -103,6 +103,9 @@ def check_extras(heartbeat, directory, deliver, now):
         if age < 60_000:
             if count("quota"):
                 messages["alertQuota"] = f"有 {count('quota')} 篇等待聚联额度。任务已保留，请勿重复提交。"
+            if count("repairs"):
+                messages["alertRepair"] = (f"有 {count('repairs')} 篇 PDF 自动修复未成功。"
+                                           "原任务已保留，请在执行端「全文与 PDF → PDF 健康检查」核对。")
             if count("delayed"):
                 messages["alertDelayed"] = f"有 {count('delayed')} 篇文献超过 24 小时未变化，请查看统一任务中心。"
             if data.get("model") is True and "alertModel" in active:

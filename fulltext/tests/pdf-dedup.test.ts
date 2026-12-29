@@ -22,6 +22,8 @@ function setup(options: any = {}) {
     return attachment;
   }
   const sandbox: any = {
+    setTimeout,clearTimeout,
+    Services:{io:{newURI:(s:string)=>{const u=new URL(s);return {host:u.host,userPass:u.username||u.password,scheme:u.protocol.slice(0,-1)};}}},
     Zotero: {
       Items: { getAsync: async (ids: number[]) => ids.map(id => attachments.get(id)) },
       File: { pathToFile: (path: string) => ({ path }) }, logError: () => {},
@@ -40,14 +42,17 @@ function setup(options: any = {}) {
           files.delete(path);
           return add(`/storage/import-${index}.pdf`, content);
         },
-        addAvailableFile: async () => { stats.native++; await options.native?.(); return add("/storage/native.pdf"); }
+        getFileResolvers:()=>[{url:"https://example.org/file.pdf"}],
+        downloadFirstAvailableFile: async (_:any,path:string) => {
+          stats.native++; await options.native?.(); files.set(path,"PDF-content");return {url:"https://example.org/file.pdf"};
+        }
       }
     },
     IOUtils: {
       exists: async (path: string) => files.has(path),
       remove: async (path: string) => { stats.removed.push(path); for (const file of files.keys()) if (file.startsWith(path + "/")) files.delete(file); }
     },
-    QueueStore: { isCancelled: () => cancelled },
+    QueueStore: { isCancelled: () => cancelled, find:()=>entry },
     PdfVerifier: {
       verifyStructure: async () => { if (options.invalid) throw new Error("not PDF"); },
       verify: async () => { if (options.verifyError) throw new Error("index error"); return { status: "verified", reason: "OK" }; }
@@ -186,4 +191,37 @@ test("supplements alone do not suppress a main PDF lookup", async()=>{
   assert.equal(env.stats.imports,1);
   assert.equal(env.attachments.size,2);
   assert.notEqual(result.reused,true);
+});
+
+test("native lookup rejects an invalid temporary PDF before any stored attachment exists",async()=>{
+  const f=setup({invalid:true});
+  const result=await f.native.tryFind(f.item);
+  assert(!result.found);assert.equal(f.stats.native,1);assert.equal(f.stats.imports,0);
+  assert.equal(f.files.size,0);assert.equal(f.attachments.size,0);
+});
+
+test("503 and 429 landing pages are never retried, next OA resolver can provide a file",async()=>{
+  for(const status of [503,429]){
+    const f=setup(),pageURL="https://www.example.org/article";
+    const calls:any[]=[];
+    f.Zotero.HTTP={request:async(method:string,url:string,o:any)=>{
+      calls.push([method,url,o.noRetryOnThrottle,o.errorDelayMax,o.timeout]);throw {status};
+    }};
+    const result=await f.guard.resolveFiles([{pageURL},{pageURL},async()=>[{url:pageURL+".pdf"}]],"/temp",()=>{});
+    assert.equal(result.url,"https://example.org/file.pdf");
+    assert.deepEqual(calls,[["GET",pageURL,true,0,30000]]);
+    assert.equal(f.stats.native,1);
+  }
+});
+test("DOI landing page can return a PDF or an HTML document with a PDF link",async()=>{
+  for(const type of ["application/pdf","text/html; charset=UTF-8"]){
+    const f=setup(),pageURL="https://doi.org/10.1111/paper";
+    const responseURL="https://example.org/article";
+    f.Zotero.HTTP={request:async()=>({responseURL,response:{size:123},getResponseHeader:()=>type})};
+    f.Zotero.Utilities={Internal:{blobToHTMLDocument:async()=>({}),getFileFromDocument:async()=>({url:responseURL+".pdf"})}};
+    f.Zotero.File.putContentsAsync=async(path:string)=>f.files.set(path,"PDF-content");
+    const found=await f.guard.resolveFiles([{pageURL}],"/temp",()=>{});
+    assert.equal(found.url,type.startsWith("application")?responseURL:"https://example.org/file.pdf");
+    assert.equal(f.files.get("/temp"),"PDF-content");
+  }
 });

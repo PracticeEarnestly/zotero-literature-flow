@@ -15,6 +15,45 @@ const STOPWORDS = new Set([
 ]);
 
 export class PdfVerifier {
+  // Empty or oversized files are not automatically classified as damaged.
+  // A missing PDF header or EOF marker is a strong, bounded truncation signal,
+  // not a complete structural validation.
+  static async localIntegrity(path: string): Promise<"valid-marker" | "damaged" | "unknown"> {
+    try {
+      if (!path || !(await IOUtils.exists(path))) return "unknown";
+      const stat = await IOUtils.stat(path);
+      if (!Number.isSafeInteger(stat.size) || stat.size < 1 || stat.size > 64 * 1024 * 1024) return "unknown";
+      const bytes = await IOUtils.read(path, { maxBytes: stat.size + 1 });
+      if (bytes.length !== stat.size) return "unknown";
+      return this.hasMarkers(bytes) ? "valid-marker" : "damaged";
+    } catch (_) { return "unknown"; }
+  }
+
+  static hasMarkers(bytes: Uint8Array): boolean {
+    const decoder = new TextDecoder("latin1");
+    const head = decoder.decode(bytes.subarray(0, 1024));
+    const tail = decoder.decode(bytes.subarray(-65536));
+    return head.includes("%PDF-") && tail.includes("%%EOF");
+  }
+
+  // Replacing an existing file requires stronger evidence than classifying a new import.
+  static matchesRepair(text: string, doi: string, title: string): boolean {
+    const front = text.slice(0, 14000).split(/\n\s*(?:references|bibliography|literature cited|参考文献)\s*\n/i, 1)[0];
+    const target = doi.trim().replace(/^doi\s*:\s*/i, "").replace(/^https?:\/\/(dx\.)?doi\.org\//i, "").toLowerCase();
+    if (target) {
+      if (!/^10\.\d{4,9}\/\S+$/.test(target)) return false;
+      const compact = front.toLowerCase().replace(/\s*\/\s*/g, "/").replace(/(10)\s*\.\s*(?=\d{4,9}\/)/g, "$1.");
+      for (let i = compact.indexOf(target); i >= 0; i = compact.indexOf(target, i + 1)) {
+        const tail = compact.slice(i + target.length);
+        if (!/[a-z0-9._-]/.test(compact.charAt(i - 1)) && /^(?:$|\s|[.,;:!?)}\]]+(?:\s|$)|[<>"'])/.test(tail))
+          return true;
+      }
+      return false;
+    }
+    const words = significantTokens(title);
+    return words.length >= 5 && titleCoverage(title, front.slice(0, 4000)) >= 0.85;
+  }
+
   static async verify(attachment: any, entry: QueueEntry): Promise<VerificationResult> {
     const path = await attachment.getFilePathAsync?.();
     await this.verifyStructure(path);
@@ -23,21 +62,31 @@ export class PdfVerifier {
     return this.verifyText(text, entry);
   }
 
+  static async parsePages(bytes: Uint8Array) {
+    const worker = Zotero.PDFWorker;
+    if (typeof worker?._enqueue !== "function" || typeof worker?._query !== "function")
+      throw Error("review-pdf-repair-worker");
+    try {
+      const result = await worker._enqueue(() => {
+        const buf = new Uint8Array(bytes).buffer;
+        return worker._query("pdf.getFulltext", { buf, maxPages: null }, [buf]);
+      });
+      if (Number.isSafeInteger(result?.totalPages) && result.totalPages > 0 &&
+          result.extractedPages === result.totalPages) return result;
+    } catch (_) {}
+    throw Error("review-pdf-repair-parse");
+  }
+
+  // Download gates run on temporary storage before the attachment is committed.
   static async verifyStructure(path: string): Promise<void> {
-    if (!path || !(await IOUtils.exists(path))) {
-      throw new Error("下载后未找到本地 PDF 文件。");
-    }
-
-    const stat = await IOUtils.stat(path);
-    if (Number(stat.size || 0) < 10_000) {
-      throw new Error("下载文件过小，未通过 PDF 完整性检查。");
-    }
-
-    const head = await IOUtils.read(path, { maxBytes: 5 });
-    const signature = String.fromCharCode(...Array.from(head as Uint8Array));
-    if (signature !== "%PDF-") {
-      throw new Error("下载文件不是有效 PDF。  ");
-    }
+    if (!path || !(await IOUtils.exists(path))) throw Error("下载后未找到本地 PDF 文件。");
+    const size = (await IOUtils.stat(path)).size;
+    if (!Number.isSafeInteger(size) || size < 10000 || size > 64 * 1024 * 1024)
+      throw Error("文件大小超出可核验范围（10,000 字节至 64 MiB），请人工检查。");
+    const bytes = await IOUtils.read(path, {maxBytes: size + 1});
+    if (bytes.length !== size || !this.hasMarkers(bytes)) throw Error("PDF 文件头或结束标记缺失，请重新下载。");
+    try { await this.parsePages(bytes); }
+    catch (_) { throw Error("Zotero 未能核验全部 PDF 页面，请手动检查。"); }
   }
 
   static verifyText(text: string, entry: QueueEntry): VerificationResult {

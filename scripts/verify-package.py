@@ -15,10 +15,11 @@ with zipfile.ZipFile(p) as z:
         assert update['update_hash']=='sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()
         assert update['update_link'].endswith('/v'+v+'/'+p.name)
     ET.fromstring(z.read('content/panel.xhtml'))
-    for asset in ('panel.css','panel.js','dashboard.js'):
+    for asset in ('panel.css','panel.js','dashboard.js','health-panel.js','editions-panel.js'):
         assert f'{asset}?v={v}'.encode() in z.read('content/panel.xhtml')
     assert z.read('FullTextFlow-LICENSE')==(root/'fulltext/LICENSE').read_bytes()
-    assert z.read('content/fulltext/module.js')
+    assert z.read('content/editions.js') and z.read('content/health.js') and z.read('content/health-panel.js')
+    assert b'class RepairAnnotations' in z.read('content/fulltext/module.js')
     assert [n for n in z.namelist() if n.endswith('manifest.json')]==['manifest.json']
     for dialog in ('task-manager','duplicate-manager','auth-window'):
         ET.fromstring(z.read(f'content/fulltext/{dialog}.xhtml'))

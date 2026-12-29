@@ -19,7 +19,7 @@ function runtime(acquisition){
  Components.classes['@mozilla.org/security/hash;1'].createInstance=()=>({SHA256:1,init(){this.h=crypto.createHash('sha256');},update(b){this.h.update(b);},finish(){return this.h.digest('latin1');}});
  const IOUtils={exists:async p=>files.has(p),read:async p=>Buffer.from(files.get(p)),copy:async(a,b)=>files.set(b,files.get(a)),readUTF8:async p=>{if(!files.has(p))throw new Error('not found');return files.get(p);},writeUTF8:async(p,v)=>files.set(p,v),makeDirectory:async()=>{},stat:async()=>({size:3,lastModified:123})};
  const context=vm.createContext({acquisition,Zotero,Services,Components,IOUtils,PathUtils:path.posix,TextEncoder,AbortController,rootURI:'resource://test/',setTimeout:(fn,ms)=>{const id=++timerID;timers.push({id,fn,ms});return id;},clearTimeout:id=>{const index=timers.findIndex(t=>t.id===id);if(index>=0)timers.splice(index,1);},ChromeUtils:{importESModule:()=>({FilePicker:class{modeOpen=0;modeSave=1;returnCancel=1;file='/export.json';init(){}appendFilter(){}async show(){return 0;}}})},fetch:async(url,options)=>{assert(!tx);requests++;return {ok:true,json:async()=>url.endsWith('/models')?{data:[{id:'test'}]}:{choices:[{finish_reason:'stop',message:{content:'A supported finding.\nDATA_AVAILABILITY: NotReported\nDATA_ACCESSION: Not reported\nZOTERO_TAGS_JSON_START\n{"evidence":["Evidence:E2"]}\nZOTERO_TAGS_JSON_END'}}]}};}});
- for(const f of ['lib/markdown-it.min.js','core.js','notes.js','center.js','workflow.js'])vm.runInContext(fs.readFileSync('addon/content/'+f,'utf8'),context,{filename:f});
+ for(const f of ['lib/markdown-it.min.js','core.js','notes.js','center.js','health.js','editions.js','workflow.js'])vm.runInContext(fs.readFileSync('addon/content/'+f,'utf8'),context,{filename:f});
  return {context,Zotero,Services,logins,files,items,menus,timers,parent,lib,collections,openedNotes,get requests(){return requests;},get saves(){return saves;},get commits(){return commits;},get args(){return args;},async start(){await context.LiteratureFlow.startup();menus[0].menus[0].menus[0].onCommand(null,{items:[parent]});},async configure(){await args.api.configure({role:'executor',baseURL:'http://localhost:9527/v1',model:'test'},'local-test-key');await args.api.resume();},async tick(){await timers.shift().fn();}};
 }
 test('host adapter startup is standby, menus register once, selection is read-only',async()=>{const r=runtime();await r.start();assert.equal(r.menus.length,3);const v=await r.args.api.view(r.args,false);assert.equal(v.role,'reader-standby');assert.equal(r.requests,0);assert.equal(r.saves,0);assert.equal(v.items[0].input.mode,'PDF_TEXT');await r.context.LiteratureFlow.shutdown();});
@@ -535,4 +535,73 @@ test('dashboard filters private material, rejects stale actions, and archives wi
  assert.equal(await api.operate(archived,'restore',[archived.rows[0].token]),1);
  assert(!(await api.dashboard()).rows[0].archived);
  assert.equal((await api.dashboard()).rows[0].state,'cancelled');
+});
+
+async function truncatedPaper(){
+ let now=Date.now(), attempts=0, repaired=false, problem='waiting-pdf-repair-network';
+ const link={sync:async()=>{},module:{permitted:()=>true,available:()=>true,status:()=>({}),record:()=>null,
+   checkFile:async()=>repaired,
+   repairDamaged:async(parent,pdf,dir,guard,reserve,file)=>{
+     assert(guard());assert(dir.endsWith('/pdf-repair-backups'));
+     if(!file){
+       if(problem==='waiting-pdf-repair-open')throw Error(problem);
+       await reserve();attempts++;
+       if(problem)throw Error(problem);
+     }else assert.equal(file,'/export.json');
+     repaired=true;return {pages:21};
+   }
+ }};
+ const r=runtime(link);
+ r.context.Date=class extends Date{static now(){return now;}};
+ r.items.get(2).getField=k=>k==='url'?'https://publisher.example/full?token=PRIVATE':'Main PDF';
+ await r.start();await r.configure();
+ const api=r.args.api;
+ await api.action(r.args,false,'fill',1);
+ const task=async()=>(await api.queue()).tasks[0];
+ return {r,api,task,advance:ms=>now+=ms,attempts:()=>attempts,problem:value=>problem=value,
+   refresh:async()=>api.taskAction([(await task()).id],'refresh')};
+}
+test('PDF preview, disabled repair, and an open reader do not consume the cooldown',async()=>{
+ const f=await truncatedPaper();
+ await f.api.view(f.r.args,false);assert.equal(f.attempts(),0);
+ assert.equal((await f.api.queue()).autoRepairPDF,true);
+ await f.api.pipelineOption('autoRepairPDF',false);await f.r.tick();
+ assert.equal((await f.task()).reason,'review-pdf-repair-disabled');
+ await f.api.pipelineOption('autoRepairPDF',true);f.problem('waiting-pdf-repair-open');await f.r.tick();
+ assert.equal((await f.task()).reason,'waiting-pdf-repair-open');assert.equal(f.attempts(),0);
+ f.problem(null);await f.refresh();await f.r.tick();
+ assert.equal((await f.task()).reason,'waiting-pdf-repaired');assert.equal(f.r.requests,0);
+ await f.r.tick();assert.equal(f.attempts(),1);assert.equal(f.r.requests,1);assert.equal(f.r.commits,1);
+});
+test('PDF download cooldown survives refresh, stops at three, and does not expose signed URLs',async()=>{
+ const f=await truncatedPaper(),sixHours=21600000;
+ await f.r.tick();
+ let t=await f.task();assert.equal(t.reason,'waiting-pdf-repair-network');assert.equal(t.pdfRetryAt,t.nextAt);
+ assert(t.pdfRetryAt>Date.now()+sixHours-10000);
+ await f.refresh();await f.r.tick();assert.equal(f.attempts(),1);
+ f.advance(sixHours);await f.r.tick();assert.equal(f.attempts(),2);
+ f.advance(sixHours);await f.r.tick();assert.equal(f.attempts(),3);
+ assert.equal((await f.task()).reason,'review-pdf-repair-limit');
+ f.advance(sixHours);await f.refresh();await f.r.tick();
+ assert.equal(f.attempts(),3);assert.equal(f.r.requests,0);
+ assert(!f.r.files.get('/profile/literature-flow-v1/state.json').includes('PRIVATE'));
+});
+test('refused or mismatched download waits for explicit local repair and then resumes the same task',async()=>{
+ for(const reason of ['review-pdf-repair-access','review-pdf-repair-identity','review-pdf-repair-version']){
+   const f=await truncatedPaper();f.problem(reason);await f.r.tick();
+   const t=await f.task();assert.equal(t.reason,reason);
+   f.advance(24*3600000);assert.equal(await f.refresh(),1);await f.r.tick();assert.equal(f.attempts(),1);
+   assert.equal(await f.api.repairFromFile({},t.id),21);
+   assert.equal((await f.task()).reason,'waiting-pdf-repaired');assert.equal(f.attempts(),1);
+   await f.r.tick();assert.equal((await f.task()).id,t.id);assert.equal((await f.task()).status,'completed');
+   assert.equal(f.r.requests,1);assert.equal(f.r.commits,1);
+   await assert.rejects(f.api.repairFromFile({},t.id));
+ }
+});
+test('local PDF repair cannot use a cancelled task or select between multiple main PDFs',async()=>{
+ const f=await truncatedPaper();await f.r.tick();const t=await f.task();
+ f.r.items.set(4,{...f.r.items.get(2),id:4,key:'OTHERPDF'});f.r.parent.getAttachments=()=>[2,4];
+ await assert.rejects(f.api.repairFromFile({},t.id),/只有一份/);
+ f.r.parent.getAttachments=()=>[2];await f.api.taskAction([t.id],'cancel');
+ await assert.rejects(f.api.repairFromFile({},t.id));assert.equal(f.r.requests,0);
 });

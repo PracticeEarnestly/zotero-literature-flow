@@ -11,8 +11,8 @@ export type ImportResult = {
 };
 
 export class PdfImporter {
-  static async importFromURL(item: any, entry: QueueEntry, url: string): Promise<ImportResult> {
-    return AttachmentGuard.withItemLock(item, () => this.importLocked(item, entry, url));
+  static async importFromURL(item: any, entry: QueueEntry, url: string, guard = () => true): Promise<ImportResult> {
+    return AttachmentGuard.withItemLock(item, () => this.importLocked(item, entry, url, undefined, guard));
   }
 
   private static checkCancelled(entry: QueueEntry) {
@@ -23,7 +23,8 @@ export class PdfImporter {
     return { attachment, reused: true, verification: { status: needsReview ? "review" : "inconclusive", reason } };
   }
 
-  private static async importLocked(item: any, entry: QueueEntry, url: string): Promise<ImportResult> {
+  static async importLocked(item: any, entry: QueueEntry, url: string, resolve?: (path: string) => Promise<string>, guard = () => true): Promise<ImportResult> {
+    if (!guard()) throw Error("任务已停止。");
     this.checkCancelled(entry);
     const existing = (await localPDFAttachments(item))[0];
     if (existing) return this.reuse(existing.attachment, "条目已有本地 PDF，已跳过重复下载；原附件保留。");
@@ -35,7 +36,13 @@ export class PdfImporter {
     file.append(filename);
     try {
       this.checkCancelled(entry);
-      await Zotero.Attachments.downloadFile(url, file.path, { referrer: "" });
+      if (!guard()) throw Error("任务已停止。");
+      if (resolve) url = await resolve(file.path);
+      else await AttachmentGuard.download(url, file.path, () => {
+        this.checkCancelled(entry);
+        if (!guard()) throw Error("任务已停止。");
+      });
+      if (!url || !guard()) throw Error("未找到可用的全文或任务已停止。");
       this.checkCancelled(entry);
       await PdfVerifier.verifyStructure(file.path);
       const digest = await AttachmentGuard.sha256(file.path);
@@ -52,6 +59,8 @@ export class PdfImporter {
       if (!latest && await hasMainPDFRecord(item)) throw Error("已同步主文附件记录，请等待文件同步。");
       if (latest) return this.reuse(latest.attachment, "下载期间条目已新增本地 PDF，已保留原附件并跳过本次导入；请核对现有全文。", true);
       this.checkCancelled(entry);
+      if (!guard() || item.deleted || item.key !== entry.itemKey || item.libraryID !== entry.libraryID)
+        throw Error("条目或任务已改变，已停止导入。");
       const attachment: any = await Zotero.Attachments.createURLAttachmentFromTemporaryStorageDirectory({
         directory: directory.path, filename, libraryID: item.libraryID, parentItemID: item.id,
         url, title: entry.title || item.getDisplayTitle?.() || "Full Text PDF", contentType: "application/pdf"

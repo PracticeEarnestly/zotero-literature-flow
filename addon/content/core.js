@@ -16,40 +16,50 @@ var LFCore = (() => {
     return {value:all.length ? Number(all[0]) : null, status:all.length ? 'valid' : 'unrated', source};
   }
   const target = r => r.status === 'conflict' ? 0 : r.value === 5 ? 3 : r.value >= 2 ? 2 : 1;
-  const supplementaryPDF=name=>/(?:^|[^a-z0-9])(?:supplement(?:ary|al)?|supporting[ _-]+information|appendix|online[ _-]+resource)(?:[^a-z0-9]|$)/i.test(name||'');
+  const supplementaryPDF=name=>/(?:^|[^a-z0-9])(?:supplement(?:ary|al)?|supporting[ _-]+(?:information|material)|appendix|online[ _-]+resource|suppl?\d*|mmc\d+|esm\d+)(?:[^a-z0-9]|$)|补充(?:资料|材料|信息)|附录|supp[0-9]+\.pdf$/i.test(name||'');
+  // Filename hints may exclude a supplement, but never prove publication.
+  function edition(c,title,doi){
+    const text=(c.text||'').slice(0,4500),head=text.slice(0,1500);
+    const excluded=supplementaryPDF(c.name)||supplementaryPDF(c.filename)||
+      /(?:^|\n)\s*(?:supplement(?:ary|al)?\s+(?:data|material|information|figure|table|appendix)|supporting information|correction to|erratum|corrigendum|retraction[: ]|补充(?:材料|资料)|勘误)/i.test(head);
+    const draft=/\b(?:accepted[\s-]+(?:article|manuscript|version)|author(?:'s)?[\s-]+manuscript|pre[\s-]?print|uncorrected proof|journal pre-proof|not peer reviewed)\b|录用稿|预印本|作者手稿/i.test(head);
+    const published=!draft&&/\b(?:version of record|published (?:online|by)|final published version|publisher.s version)\b|正式出版版/i.test(head);
+    const compact=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,'');
+    const target=compact(title),specific=(String(title).match(/[a-z0-9]+/ig)||[]).length>=5||(String(title).match(/\p{Script=Han}/gu)||[]).length>=10;
+    const exact=specific&&compact(text).includes(target);
+    const clean=s=>String(s||'').toLowerCase().trim().replace(/^(?:doi:\s*|https?:\/\/(?:dx\.)?doi\.org\/)/,'').replace(/[.,;]+$/,'');
+    const found=(text.match(/\b10\.\d{4,9}\/[-._;()/:a-z0-9]+/ig)||[]).map(clean);
+    const identity=exact&&!!doi&&found.length>0&&found.every(s=>s===clean(doi));
+    return {draft,published,excluded,identity,exact,other:!!found.length&&!identity};
+  }
   function acceptedVersionOf(candidate,selected,title,doi){
-    if(!candidate.text || !selected.text || !doi || !/\baccepted\s+(?:article|manuscript)\b/i.test(candidate.text.slice(0,12000)) || /\baccepted\s+(?:article|manuscript)\b/i.test(selected.text.slice(0,12000)))return false;
-    if(!selected.text.slice(0,12000).toLowerCase().includes(String(doi).toLowerCase()))return false;
-    const words=s=>new Set(String(s||'').toLowerCase().match(/[a-z0-9]+/g)||[]),required=words(title);
-    if(required.size<5)return false;
-    return [candidate,selected].every(c=>{const got=words(c.text.slice(0,12000));return [...required].filter(w=>got.has(w)).length/required.size>=0.85;});
+    const a=edition(candidate,title,doi),b=edition(selected,title,doi);
+    return !a.excluded&&!b.excluded&&a.draft&&a.exact&&!a.other&&!b.draft&&b.identity;
   }
   function choosePDF(candidates,title,doi) {
     if(!candidates.length)return null;
     if(candidates.length===1)return candidates[0].key;
-    if(candidates.some(c=>!c.available))return null;
-    const ordered=[...candidates].sort((a,b)=>a.key.localeCompare(b.key));
-    if(ordered.every(c=>c.sha256 && c.sha256===ordered[0].sha256))return ordered[0].key;
-    const groups=new Map();for(const c of ordered.filter(c=>!supplementaryPDF(c.name))){const identity=c.sha256?'sha:'+c.sha256:'key:'+c.key;if(!groups.has(identity))groups.set(identity,c);}
+    const ordered=candidates.filter(c=>!edition(c,title,doi).excluded).sort((a,b)=>a.key.localeCompare(b.key));
+    if(ordered.some(c=>!c.available))return null;
+    const groups=new Map();
+    for(const c of ordered){const identity=c.sha256?'sha:'+c.sha256:'key:'+c.key;if(!groups.has(identity))groups.set(identity,c);}
     const main=[...groups.values()];
-    if(main.length===1 && ordered.length>1)return main[0].key;
-    if(main.length<2 || !doi || main.some(c=>!c.text))return null;
-    const words=s=>new Set(String(s||'').toLowerCase().match(/[a-z0-9]+/g)||[]),required=words(title);
-    if(required.size<5)return null;
-    const hasTitle=c=>{const tokens=words(c.text.slice(0,12000));return [...required].filter(w=>tokens.has(w)).length/required.size>=0.85;};
-    const accepted=c=>/\baccepted\s+(?:article|manuscript)\b/i.test(c.text.slice(0,12000));
-    const matching=main.filter(hasTitle);if(matching.length!==main.length)return null;
-    const published=main.filter(c=>!accepted(c)&&c.text.slice(0,12000).toLowerCase().includes(String(doi).toLowerCase()));
-    return published.length===1 && main.filter(c=>c!==published[0]).every(accepted) ? published[0].key : null;
+    if(main.length===1)return main[0].key;
+    const published=main.filter(c=>{const e=edition(c,title,doi);return !e.draft&&e.identity;});
+    const marked=published.filter(c=>edition(c,title,doi).published);
+    const best=marked.length===1?marked[0]:published.length===1?published[0]:null;
+    return best&&main.every(c=>c===best||published.includes(c)||acceptedVersionOf(c,best,title,doi))?best.key:null;
   }
   const normalized = s => s.toLowerCase().replace(/[–—]/g,'-').replace(/\s*[/&]\s*/g,'/').replace(/^\s*\d+[.)、：:]\s*/,'').replace(/[：:]\s*$/,'').replace(/[^\p{L}\p{N}/-]+/gu,' ').trim();
+  // A model occasionally substitutes this specific adjective in an L2 heading.
+  const sectionName = s => normalized(s)==='mechanical chain' ? 'mechanistic chain' : normalized(s);
   function missingSections(text, sections, markdown = true) {
     const lines = text.split(/\r?\n/);
-    const required=new Set(sections.map(normalized));
+    const required=new Set(sections.map(sectionName));
     return sections.filter(section => {
       const n = lines.findIndex(l => {
         const heading=l.match(/^\s*(#{1,6})\s+(.+)$/);
-        return (!markdown || heading) && normalized(markdown ? heading[2] : l) === normalized(section);
+        return (!markdown || heading) && sectionName(markdown ? heading[2] : l) === sectionName(section);
       });
       if (n < 0) return true;
       const level = markdown ? lines[n].match(/^\s*(#{1,6})\s/)?.[1].length : null;
@@ -59,8 +69,8 @@ var LFCore = (() => {
         // Models sometimes render Evidence Boundary children at the same level
         // as their parent. Only another required section closes the current one;
         // arbitrary same-level child headings remain part of its body.
-        if (heading && level) return heading[1].length <= level && required.has(normalized(heading[2]));
-        return !markdown && required.has(normalized(l));
+        if (heading && level) return heading[1].length <= level && required.has(sectionName(heading[2]));
+        return !markdown && required.has(sectionName(l));
       });
       // A section may start with subsections; their prose counts, their headings alone do not.
       const body = rest.slice(0,end < 0 ? rest.length : end).filter(l => !markdown || !/^\s*#{1,6}\s/.test(l));
@@ -107,6 +117,11 @@ var LFCore = (() => {
   }
   function parseTagJSON(raw) {
     try { return JSON.parse(raw); } catch {}
+    // Only repair the observed whole-line malformed key and only when the
+    // resulting object parses cleanly without a competing tissue field.
+    if([...raw.matchAll(/^(\s*)_tissue"(\s*:)/gm)].length===1 && !/^\s*"tissue"\s*:/m.test(raw)) {
+      try{return JSON.parse(raw.replace(/^(\s*)_tissue"(\s*:)/m,'$1"tissue"$2'));}catch{}
+    }
     // Normalize only paired typographic string delimiters. Never rewrite valid
     // JSON strings, infer missing syntax, or evaluate model-supplied code.
     let result='',quote=null,escaped=false;
@@ -124,7 +139,8 @@ var LFCore = (() => {
       else result+=c;
     }
     if(quote)throw new Error('output-tags-json');
-    try{return JSON.parse(result);}catch{throw new Error('output-tags-json');}
+    try{return JSON.parse(result);}catch{}
+    throw new Error('output-tags-json');
   }
   function finalStageInstruction(stage, pack) {
     if(stage!=='L3')return '';
@@ -451,7 +467,7 @@ var LFCore = (() => {
           if(expected&&!expected.some(r=>r.id===t.id&&r.generation===t.generation&&r.state===t.status&&r.reason===t.reason&&r.archived===!!t.archived))continue;
           if(action==='cancel' && !['completed','cancelled'].includes(t.status)){
             t.status='cancelled';t.reason='user';t.generation++;count++;
-          }else if(action==='refresh' && t.status==='waiting' && /^waiting-/.test(t.reason||'')){
+          }else if(action==='refresh' && t.status==='waiting' && /^(waiting-|review-pdf-repair-)/.test(t.reason||'')){
             delete t.holdForPDF;t.nextAt=0;t.lastCheckedAt=0;count++;
           }else if(action==='revalidate' && (t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed') && t.response){
             t.status='queued';t.reason='checking-saved-response';t.cachedOnly=true;t.nextAt=0;count++;
@@ -491,7 +507,7 @@ var LFCore = (() => {
         // keep the head of a large waiting queue from ever reaching later work.
         t=candidates.find(t=>t.cachedOnly&&t.status==='queued') || candidates.reduce((old,current)=>!old || (current.lastCheckedAt||0)<(old.lastCheckedAt||0)?current:old,null);
         if(!t)return false;
-        this.lastSteppedTask=t;delete t.holdForPDF;
+        this.lastSteppedTask=t;delete t.holdForPDF;delete t.pdfRetryAt;
         t.lastCheckedAt=this.p.now();
         generation=t.generation;
         let item=await this.p.get(t.itemID);
@@ -585,11 +601,15 @@ var LFCore = (() => {
           if(t.attempts===3)t.status='waiting';
         }
         t.nextAt=this.p.now()+(retry ? Math.min(300000,10000*2**t.attempts) : 30000);
+        if(t.reason==='waiting-pdf-repaired')t.nextAt=0;
+        if(/^review-pdf-repair-/.test(t.reason))t.nextAt=this.p.now()+15*60*1000;
+        if(/^waiting-pdf-repair-(network|incomplete|delivery|quota|login)$/.test(t.reason)&&Number.isSafeInteger(e.pdfRetryAt))
+          t.nextAt=t.pdfRetryAt=e.pdfRetryAt;
         await this.save();return true;
       } finally {this.busy=false;}
     }
     async recover() {
-      const validatorRevision=1;
+      const validatorRevision=2;
       if((this.state.validatorRevision||0)<validatorRevision){
         for(const t of this.state.tasks)if(!t.archived && t.status==='failed' && /^output-/.test(t.reason||'') && t.response){t.status='queued';t.reason='checking-saved-response';t.cachedOnly=true;t.nextAt=0;}
         this.state.validatorRevision=validatorRevision;
@@ -612,6 +632,6 @@ var LFCore = (() => {
       await this.save();
     }
   }
-  return {stages,escape,visible,finalStageInstruction,rating,target,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
+  return {stages,escape,visible,finalStageInstruction,rating,target,edition,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
 })();
 if (typeof module !== 'undefined') module.exports = LFCore;

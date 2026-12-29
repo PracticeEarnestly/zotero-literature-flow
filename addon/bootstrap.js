@@ -17,7 +17,7 @@ function synchronizeFulltext(){
     if(fulltext?.reader===reader)return;
     if(fulltext)await stopFulltext();
     const win=Zotero.getMainWindow();
-    const ctx={Zotero,Services,Components,IOUtils,TextDecoder:win.TextDecoder,
+    const ctx={Zotero,Services,Components,IOUtils,PathUtils,TextDecoder:win.TextDecoder,TextEncoder:win.TextEncoder,
       setTimeout,clearTimeout,setInterval:win.setInterval.bind(win),clearInterval:win.clearInterval.bind(win)};
     Services.scriptloader.loadSubScriptWithOptions(scope.rootURI+'content/fulltext/module.js',{target:ctx,allowUnsafeURL:true});
     const ft=fulltext=ctx.LFFullText;
@@ -59,7 +59,7 @@ async function startup({rootURI}) {
   lfScope={Zotero,Services,ChromeUtils,Components,IOUtils,PathUtils,fetch,TextEncoder,AbortController,setTimeout,clearTimeout,rootURI};
   lfScope.acquisition={module:null,message:'正在检查全文模块…',sync:synchronizeFulltext};
   try {
-    for(const file of ['lib/markdown-it.min.js','core.js','notes.js','center.js','workflow.js']) Services.scriptloader.loadSubScriptWithOptions(rootURI+'content/'+file,{target:lfScope,allowUnsafeURL:true});
+    for(const file of ['lib/markdown-it.min.js','core.js','notes.js','center.js','health.js','editions.js','workflow.js']) Services.scriptloader.loadSubScriptWithOptions(rootURI+'content/'+file,{target:lfScope,allowUnsafeURL:true});
     await lfScope.LiteratureFlow.startup();
     try{
       manager=ChromeUtils.importESModule('resource://gre/modules/AddonManager.sys.mjs').AddonManager;

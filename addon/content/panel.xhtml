@@ -2,7 +2,7 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Literature Flow</title><meta charset="utf-8"/><link rel="stylesheet" href="panel.css"/></head>
 <body>
-<header><h1>Literature Flow <span class="eyebrow">0.12.4</span></h1>
+<header><h1>Literature Flow <span class="eyebrow">0.14.1</span></h1>
 <nav aria-label="工作流导航"><button id="jumpCenter">任务中心</button><button id="jumpFiles">全文与 PDF</button><button id="jumpAuto">自动处理</button><button id="jumpItems">所选文献</button></nav></header>
 <main>
 <section id="diagnosis" hidden="hidden"><h2>工作流诊断</h2><div id="diagnosticRows"></div>
@@ -30,6 +30,11 @@
 <p id="automationHistory" class="history-note"></p>
 <div id="pipelineOptions">
 <label class="inline"><input id="autoFetch" type="checkbox"/> 新文献缺主文时自动找全文</label>
+<label class="inline"><input id="autoRepairPDF" type="checkbox"/> 自动修复截断的主文 PDF</label>
+<p class="hint">依次尝试原地址、Zotero、开放获取和已有聚联结果。验证同一版本并备份后替换，保留附件键。已打开、有批注或笔记的文件会跳过。</p>
+<label class="inline"><input id="repairDelivery" type="checkbox"/> 修复找不到同版全文时允许新增聚联传递（消耗额度）</label>
+<label class="inline"><input id="autoOrganizePDF" type="checkbox"/> 新增 PDF 后自动整理同一文献的副本</label>
+<p class="hint">仅个人库。优先保留正式版，兼容批注合并，其余转为笔记。副本和已核实的配套 MinerU 缓存移入回收站。下方可预览历史文献或撤销。</p>
 <label class="inline"><input id="resumePDF" type="checkbox"/> 主文补齐后自动继续阅读</label>
 <details><summary>飞书提醒（需执行端已配置 Hermes）</summary>
 <p class="hint">原有聚联登录提醒保持不变。以下附加提醒默认关闭，只发送固定提示和统计数字。每天同类最多一次。</p>
@@ -37,6 +42,7 @@
 <label class="inline"><input type="checkbox" id="alertModel"/> 模型持续异常 15 分钟</label>
 <label class="inline"><input type="checkbox" id="alertOffline"/> 执行端超过 30 分钟未更新</label>
 <label class="inline"><input type="checkbox" id="alertDelayed"/> 任务超过 24 小时未变化</label>
+<label class="inline"><input type="checkbox" id="alertRepair"/> PDF 修复重试耗尽或聚联传递失败时提醒</label>
 <label class="inline"><input type="checkbox" id="alertDaily"/> 每晚 20 点汇总当日任务</label>
 </details>
 <p class="hint">自动找全文仅处理开启后首次发现的个人库文献。等待 2 分钟让附件同步。聚联可能消耗额度。</p>
@@ -77,6 +83,23 @@
 <h2 id="fulltextHeading">全文与 PDF</h2>
 <p id="fulltextStatus" class="queue-state" role="status">正在读取全文队列…</p>
 <div class="buttons"><button id="findSelected" class="primary">找全文</button><button id="fulltextTasks">全文任务中心</button><button id="fulltextDuplicates">重复 PDF 与批注</button><button id="fulltextLogin">聚联登录</button></div>
+<details id="pdfEditions" hidden="hidden"><summary>多 PDF 整理 · 正式版、批注和 MinerU 缓存</summary>
+<p class="hint">仅检查个人库本地文件。相同副本和已确认的旧稿移入 Zotero 回收站。批注位置不兼容时新建存档笔记。相同文件的自指目录完全一致时保留一套。损坏副本先备份，字节不同须单独核对。其他笔记、外部批注、绑定来源及未核实缓存保留。清空回收站后不能撤销。</p>
+<div class="buttons"><button id="editionSelection">扫描所选文献或分类</button><button id="editionLibrary">扫描个人文库</button><button id="editionHistory">整理历史与撤销</button><button id="editionStop" hidden="hidden">停止</button></div>
+<p class="hint" id="editionSummary" role="status"></p>
+<div class="buttons" hidden="hidden" id="editionActions"><label class="inline"><input id="editionAll" type="checkbox"/> 全选可整理项</label><button class="primary" id="editionApply" disabled="disabled">整理所选</button></div>
+<div class="tablewrap" id="editionTable" hidden="hidden"><table><thead><tr><th>操作</th><th>文献与保留附件</th><th>处理明细</th></tr></thead><tbody id="editionRows"></tbody></table></div>
+</details>
+<details id="pdfHealth" hidden="hidden"><summary>PDF 健康检查 · 批量修复与备份</summary>
+<p class="hint">扫描仅检查本机主文 PDF 的文件头和结束标记。不会提交阅读任务或新增聚联传递。勾选并确认后才批量修复。带批注的附件请单独核对，确认后才迁移。</p>
+<div class="buttons"><button id="scanSelection">扫描所选文献或分类</button><button id="scanLibrary">扫描个人文库</button><button id="repairHistory">修复历史与备份</button><button id="revealBackups">打开备份目录</button><button id="stopHealth" hidden="hidden">停止</button></div>
+<p id="healthSummary" role="status" class="hint"></p>
+<div id="healthResults" hidden="hidden">
+<div class="buttons"><label class="inline"><input id="healthAll" type="checkbox"/><span id="healthAllLabel">全选可修复项</span></label><button id="repairSelected" class="primary" disabled="disabled">修复所选</button></div>
+<div class="tablewrap"><table><thead><tr><th>选择</th><th>文献与附件</th><th>检查结果</th></tr></thead><tbody id="healthRows"></tbody></table></div></div>
+<div id="healthBackups" hidden="hidden"><p class="hint">撤销会恢复修复前的文件，可能再次出现损坏。当前文件会另存为备份。若附件已改动、打开或新增批注，操作会停止。</p>
+<div class="tablewrap"><table><thead><tr><th>文献</th><th>时间与来源</th><th>备份</th><th>操作</th></tr></thead><tbody id="backupRows"></tbody></table></div></div>
+</details>
 <p class="hint" id="fulltextHint">勾选下方缺少 PDF 的任务，点击“获取所选全文”。已有全文记录的文献请到全文任务中心处理。额度用尽会保留任务，次日运行时自动重试。</p>
 </section>
 <details id="localDetails"><summary>本机阅读任务明细 · 按阶段操作</summary>
@@ -114,4 +137,4 @@
 </section>
 <p id="message" role="status" aria-live="polite"></p>
 <footer>插件更新由 Zotero 管理。停用插件后仍可阅读已保存的普通笔记。</footer>
-</main><script src="panel.js"></script><script src="dashboard.js"></script></body></html>
+</main><script src="panel.js"></script><script src="health-panel.js"></script><script src="editions-panel.js"></script><script src="dashboard.js"></script></body></html>

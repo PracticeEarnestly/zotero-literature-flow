@@ -67,6 +67,15 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(self.extras(options, quota="private", delayed=2), "sent")
         self.assertNotIn("private", self.deliver.call_args.args[0])
 
+    def test_repair_alert_opt_in_dedup_and_no_title(self):
+        self.assertEqual(self.extras([], repairs=3), "idle")
+        self.assertEqual(self.extras(["alertRepair"], repairs=0), "idle")
+        self.assertEqual(self.extras(["alertRepair"], repairs=3, title="PRIVATE"), "sent")
+        self.assertIn("3 篇 PDF", self.deliver.call_args.args[0])
+        self.assertNotIn("PRIVATE", self.deliver.call_args.args[0])
+        self.assertEqual(self.extras(["alertRepair"], repairs=4), "idle")
+        self.deliver.assert_called_once()
+
     def test_sustained_service_issue_offline_and_recovery(self):
         self.assertEqual(self.extras(["alertModel"], model=True), "idle")
         self.now += 10*60_000
