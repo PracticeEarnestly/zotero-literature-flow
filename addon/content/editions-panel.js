@@ -2,7 +2,7 @@
 (()=>{
   let preview,busy=false,stop=false;
   const summary=s=>$('editionSummary').textContent=s;
-  const boxes=()=>[...$('editionRows').querySelectorAll('input')];
+  const boxes=()=>[...$('editionRows').querySelectorAll('input.edition-choice')];
   const bulk=()=>boxes().filter(b=>b.dataset.review!=='yes');
   const chosen=()=>boxes().filter(b=>b.checked).map(b=>Number(b.value));
   const progress=(i,n)=>summary('处理中 '+i+' / '+n);
@@ -21,6 +21,7 @@
     if(busy)return;
     busy=true;stop=false;
     const set=()=>{for(const id of ['editionSelection','editionLibrary','editionHistory','editionAll'])$(id).disabled=busy;
+      for(const b of $('editionRows').querySelectorAll('button,.migration-choice'))b.disabled=busy;
       $('editionStop').hidden=!busy;update();};
     set();
     try{await fn();}catch(e){summary(e.message);}finally{busy=false;set();}
@@ -34,8 +35,83 @@
     }
     $('editionRows').appendChild(tr);
   }
-  const details=r=>(r.equivalence?'逐页一致 '+r.equivalence.pages+' 页 · '+(r.equivalence.marked?'保留内嵌批注原件 · ':''):'')+
-    (r.backups?'独立备份 '+r.backups+' 个缓存包 · ':'')+(r.tocCount?'相同目录 '+r.tocCount+' 份 · ':'')+
+  function retained(r){
+    const area=make('div'),button=make('button'),body=make('div');
+    button.textContent='版本与批注预览';
+    button.onclick=()=>execute(async()=>{
+      body.replaceChildren();button.disabled=true;
+      try{
+        const report=await api.analyzeEditions(r.id,stopped);
+        const add=(tag,text,dest=body)=>{const el=make(tag);el.textContent=text;dest.appendChild(el);return el;};
+        add('p','预览 · '+(report.preferred?'推荐阅读 '+report.preferred:'阅读版本待定')+'。页码按 PDF 物理页计算，链接仅供核对。');
+        for(const p of report.pairs){
+          const block=add('details','');
+          add('summary',p.from+' → '+p.to+' · '+(p.extra||'版本比较')+' · '+p.lines.filter(v=>v.mapped).length+'/'+p.lines.length+' 条批注可定位',block);
+          add('p',(p.aligned?'页码偏移 '+(p.offset>0?'+':'')+p.offset:'版式不同')+' · 对齐文字相同 '+p.equal+'/'+p.total+' 页',block);
+          add('p',p.left==null||p.right==null?'内嵌标记未能完整核对':
+            '内嵌标记 '+p.left+' / '+p.right+' · 疑似重复 '+p.similar+' · 属性冲突 '+p.conflicts,block);
+          if(!p.sameLayout)add('p','页码无法对齐，未比较内嵌标记位置。',block);
+          if(p.clashes.length)add('p','内嵌标记重叠，保留原件 · '+p.clashes.map(v=>'第 '+v.page+' 页 '+v.type+' × '+v.count).join('、'),block);
+          const options=[];
+          if(p.lines.length&&!p.lines.some(l=>l.canMove))add('p','仅供核对。版本、标记或摘录未满足迁移条件。',block);
+          for(const line of p.lines){
+            const entry=add('details','',block);entry.className='annotation-review';
+            add('summary','第 '+line.from+' 页 → '+(line.to?'第 '+line.to+' 页':'未定位')+' · '+line.state+' · 引用 '+line.links.length,entry);
+            for(const t of line.targets){
+              add('p',['目标已有 '+t.key+' · '+t.type+' · '+t.color,t.text,t.comment,t.tags].filter(Boolean).join('\n'),entry);
+            }
+            if(line.canMove){
+              const label=add('label','',entry),input=make('input');
+              input.type='checkbox';input.className='migration-choice';input.dataset.conflict=line.conflict?'yes':'no';
+              label.append(input,line.relocation?'我已核对目标页，按新排版重新定位本条批注':line.conflict?'我已核对冲突，迁入并保留目标已有批注':'迁移本条批注');
+              options.push({line,input});
+            }
+            for(const link of line.links)add('p','原链接 '+link.url+' → '+(link.proposal||'保留原链接'),entry);
+            add('p','存档草稿（图片和手写内容请查看原批注）',entry);
+            const draft=add('textarea','',entry);draft.readOnly=true;draft.rows=5;draft.value=line.draft;
+          }
+          if(!options.length)continue;
+          const safe=options.filter(o=>!o.line.conflict&&!o.line.relocation);
+          const action=add('div','',block);action.className='buttons';
+          const run=add('button','',action);
+          run.className='primary';
+          const updateLabel=()=>{
+            for(const o of options)o.input.closest('details').classList.toggle('migration-selected',o.input.checked);
+            run.textContent='核验并迁移所选（'+options.filter(o=>o.input.checked).length+'）';
+            if(safe.length)action.lastChild.textContent=safe.every(o=>o.input.checked)?'取消勾选无冲突项':'勾选无冲突项';
+          };
+          if(safe.length){
+            const select=add('button','勾选无冲突项',action);
+            select.onclick=()=>{
+              const all=safe.every(o=>o.input.checked);
+              for(const o of safe)o.input.checked=!all;
+              updateLabel();
+            };
+          }
+          for(const o of options)o.input.onchange=updateLabel;
+          updateLabel();
+          run.onclick=()=>execute(async()=>{
+            const choices=options.filter(o=>o.input.checked).map(({line})=>({key:line.key,decision:line.relocation?'reanchor':line.conflict?'keep-both':'move'}));
+            if(!choices.length){summary('请先选择要迁移的批注，冲突项请展开单独确认。');return;}
+            summary('正在核验所选批注对应页、原始引用与冲突…');
+            const review=x=>!stopped()&&confirm([x.title,x.from+' → '+x.to,
+              '移动 '+x.count+' 条原生批注，更新 '+x.notes+' 篇笔记中的 '+x.links+' 个链接。',
+              '其中 '+x.conflicts+' 条在目标位置已有批注，双方都保留。',
+              '保留两份 PDF 和内嵌标记。更改会同步，可在本机整理历史撤销。确认迁移？'].join('\n'));
+            try{
+              const result=await api.migrateEditionAnnotations(report.token,p.from,p.to,choices,review,stopped);
+              summary('已迁移 '+result.moved+' 条批注，更新 '+result.links+' 个链接。可在整理历史撤销。');
+            }finally{body.replaceChildren();button.textContent='重新预览批注';}
+          });
+        }
+        summary(report.pairs.some(p=>p.lines.some(l=>l.canMove))?
+          '预览完成。请展开一个迁移方向，冲突项默认跳过。两份 PDF 均保留。':'仅供核对，没有可直接迁移的原生批注。');
+      }finally{button.disabled=false;}
+    });
+    area.append(button);const detail=make('div');detail.textContent=r.reason;detail.appendChild(body);row(area,r.title,detail);
+  }
+  const details=r=>(r.equivalence?(r.equivalence.watermark?'仅页边下载标记不同 ':'逐页一致 ')+r.equivalence.pages+' 页 · '+(r.equivalence.marked?'保留内嵌批注原件 · ':''):'')+
+    (r.backups?'独立备份 '+r.backups+' 个缓存包 · ':'')+(r.equivalence?.copyTOC?'复制目录并更新链接 · ':r.tocCount?'相同目录 '+r.tocCount+' 份 · ':'')+
     (r.damage?(r.damage.prefix?'截断前段一致':'损坏文件需单独核对')+' · ':'')+'回收 '+(r.pdfs||r.sources.length)+' 份 PDF、'+r.zips+' 份缓存 · 合并 '+r.moved+' 条批注 · 存档 '+r.notes+' 条'+(r.excluded?' · 另保留 '+r.excluded+' 份':'');
   const reset=()=>{
     $('editionRows').replaceChildren();$('editionActions').hidden=true;$('editionTable').hidden=true;
@@ -44,14 +120,14 @@
     reset();summary('正在扫描本地附件…');
     preview=await api.scanEditions(args,$('recursive').checked,id==='editionLibrary',progress,stopped);
     for(const r of preview.rows){
-      if(r.reason){row('保留',r.title,r.reason);continue;}
-      const box=make('input');box.type='checkbox';box.value=r.id;box.onchange=update;
-      if(r.equivalence?.marked||r.damage&&!r.damage.prefix)box.dataset.review='yes';
+      if(r.reason){retained(r);continue;}
+      const box=make('input');box.type='checkbox';box.className='edition-choice';box.value=r.id;box.onchange=update;
+      if(r.equivalence?.marked||r.equivalence?.watermark||r.damage&&!r.damage.prefix)box.dataset.review='yes';
       box.setAttribute('aria-label','整理 '+r.title);
       row(box,r.title+' · 保留 '+r.keeper,details(r)+' · 副本 '+r.sources.join('、'));
     }
     $('editionTable').hidden=!preview.rows.length;$('editionActions').hidden=!boxes().length;
-    summary((stop?'已停止。':'')+(preview.auxiliary?'已另保留含辅助材料的 '+preview.auxiliary+' 篇。':'')+'多 PDF 文献 '+preview.rows.length+' 篇，可整理 '+boxes().length+' 篇，其中需单独核对 '+(boxes().length-bulk().length)+' 篇。预览有效期 30 分钟。');
+    summary((stop?'已停止。':'')+(preview.auxiliary?'正常多附件（辅助材料或网址）已另保留 '+preview.auxiliary+' 篇。':'')+'多 PDF 文献 '+preview.rows.length+' 篇，可整理 '+boxes().length+' 篇，其中需单独核对 '+(boxes().length-bulk().length)+' 篇。预览有效期 30 分钟。');
   });
   $('editionStop').onclick=()=>{stop=true;summary('正在停止…');};
   $('editionAll').onchange=()=>{for(const b of bulk())b.checked=$('editionAll').checked;update();};
@@ -60,8 +136,8 @@
     const sum=fn=>rows.reduce((s,r)=>s+fn(r),0);
     if(!confirm('将整理 '+ids.length+' 篇文献，'+details({pdfs:sum(r=>r.sources.length),backups:sum(r=>r.backups),zips:sum(r=>r.zips),
       moved:sum(r=>r.moved),notes:sum(r=>r.notes)})+'。操作可能同步到其他设备。确认继续？'))return;
-    const review=r=>!stopped()&&(r.equivalence?.marked?
-      confirm([r.title,'保留带标记原件 '+r.keeper,'已核对 '+r.equivalence.pages+' 页，正文一致。','确认将无标记副本 '+r.sources.join('、')+' 移入回收站？'].join('\n')):
+    const review=r=>!stopped()&&(r.equivalence?
+      confirm([r.title,'保留 '+r.keeper,details(r),'确认将副本 '+r.sources.join('、')+' 移入回收站？'].join('\n')):
       confirm([r.title,'保留 '+r.keeper+'（'+r.damage.pages+' 页）',
       '拟回收 '+r.damage.key+' · '+r.damage.filename,
       '损坏文件与完整主文的字节不同，可能属于不同版本，无法排除内嵌批注。请独立核对来源和内容。',
@@ -81,8 +157,8 @@
       if(r.status!=='restored'){
         action=make('button');action.textContent=r.status==='prepared'?'核对并撤销':'撤销';
         action.onclick=()=>execute(async()=>{
-          if(!confirm('恢复回收站内的副本及缓存，移回批注，将本次生成且未改动的存档笔记移入回收站。该文献将停止自动整理。确定撤销？'))return;
-          await api.undoEdition(r.id);await history();summary('已撤销，恢复的副本不会再次自动整理。若其他插件清除了缓存，可点“补回缺失缓存”。');
+          if(!confirm(r.migration?'移回原批注并还原引用笔记？如果笔记、批注或附件已修改，撤销将停止。':'恢复回收站内的副本及缓存，移回批注，将本次生成且未改动的存档笔记移入回收站。该文献将停止自动整理。确定撤销？'))return;
+          await api.undoEdition(r.id);await history();summary(r.migration?'已撤销批注迁移，原链接已还原。':'已撤销，恢复的副本不会再次自动整理。若其他插件清除了缓存，可点“补回缺失缓存”。');
         });
       }
       if(r.status==='restored'&&r.backups){
@@ -93,7 +169,8 @@
           summary('已补回 '+count+' 个缓存包。');
         });
       }
-      row(action,r.title+' · '+new Date(r.at).toLocaleString(),(r.automatic?'自动 · ':'手动 · ')+details(r));
+      row(action,r.title+' · '+new Date(r.at).toLocaleString(),r.migration?
+        '批注迁移 · '+r.from+' → '+r.to+' · '+r.moved+' 条 · '+r.links+' 个链接':(r.automatic?'自动 · ':'手动 · ')+details(r));
     }
     $('editionTable').hidden=!records.length;summary('本机共 '+records.length+' 次整理。清空回收站或编辑批注后可能无法撤销。');
   }

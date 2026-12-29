@@ -266,3 +266,137 @@ test('legacy caches are backed up but never trashed by name alone, cache drift b
   p=await f.api.scan();assert.ok((await f.api.apply(p.token,[1]))[0].journal);
   assert.ok(!f.other.deleted&&f.copy.deleted);
 });
+test('only reading uses bibliographic, HTML title and Oxford URL evidence',()=>{
+  const name='β-glucan and the longer title about an experimental publication';
+  const id='10.1093/test/abcd',url='https://academic.oup.com/test/advance-article/doi/'+id+'/6002797';
+  const f={key:'first',text:name.slice(1)+' '+url,available:true};
+  const p={key:'issue',text:name+' '+id+' 2021 | vol. 116 | no. 48 | 24285–24295',available:true};
+  const meta={volume:'116',pages:'24285-24295'};
+  assert.equal(C.choosePDF([f,p],name,id,meta),'issue');
+  assert.equal(C.choosePDF([f,p],name,id),null);
+  assert.ok(!C.edition(f,name,id).identity);
+  for(const text of ['α'+f.text,f.text.replace('academic.oup.com','example.net'),f.text+' DOI 10.1234/not-it']){
+    assert.equal(C.readingEvidence({text},name,id,meta).same,false);
+  }
+  assert.equal(C.choosePDF([f,p],name,id,{volume:'116',pages:'24285-24296'}),null);
+  assert.ok(C.readingEvidence(p,name.replace('title','<i>title</i>'),id,meta).same);
+});
+test('license page and service tail are read-only projections, never a trash decision',async()=>{
+  const head='Since January 2020 Elsevier has created a COVID-19 resource centre. Permissions granted.';
+  const tail='Information about ordering reprints and subscriptions',page=title+' '+doi;
+  const x=C.pageAlignment([head,page],[page]);
+  assert.ok(x.extra&&x.offset===-1&&x.equal===1);
+  assert.equal(C.pageAlignment([page],[head,page]).offset,1);
+  assert.equal(C.pageAlignment([page,tail],[page]).extra,'期刊服务尾页');
+  assert.equal(C.pageAlignment([page,'methods'],[page]).aligned,false);
+  const f=pairFixture();f.tools.parse=async data=>data===f.copy.data?{totalPages:1,text:page}:{totalPages:2,text:head+'\f'+page};
+  const p=await f.api.scan();assert.match(p.rows[0].reason,/前置说明页/);
+  await assert.rejects(()=>f.api.apply(p.token,[1]));
+  assert.ok(!f.copy.deleted&&!f.ctx.transactions);
+});
+test('simulated note links preserve original labels, distinguish conflicts and reject ambiguous quotes',()=>{
+  const src={key:'AAAAAA11',pages:['Elsevier has created a COVID-19 resource centre. Permissions granted.',title]};
+  const dst={key:'BBBBBB22',pages:[title]};
+  const note='<a href="zotero://open-pdf/library/items/AAAAAA11?page=1418&amp;annotation=CCCCCC33">A</a>';
+  const mark={key:'CCCCCC33',index:1,text:title,comment:'keep',type:'highlight',box:'1',color:'red'};
+  const view=(m,target)=>C.reviewAnnotations(src,target,[mark],[{...mark,index:0,...m}],[note]).lines[0];
+  const row=view({},dst);
+  assert.ok(row.similar&&row.mapped&&row.from===2&&row.to===1);
+  assert.equal(row.links[0].label,'1418');
+  assert.ok(row.links[0].proposal.includes('BBBBBB22?page=1&annotation=CCCCCC33'));
+  assert.match(view({comment:'edited'},dst).state,/冲突/);
+  assert.match(view({color:'blue'},dst).state,/冲突/);
+  assert.equal(view({},{...dst,pages:[title+title]}).links[0].proposal,'');
+  assert.equal(view({},{...dst,pages:['other',title]}).to,2);
+  assert.ok(row.draft.includes('AAAAAA11')&&row.draft.includes('keep'));
+});
+test('missing directory copied only onto incremental marked keeper, and edits block undo',async()=>{
+  for(const edit of [false,true]){
+    const f=pairFixture(true);f.a.parentItemID=4;f.keep.tags=[];f.copy.note=toc(f.copy);
+    let p=await f.api.scan();assert.ok(p.rows[0].equivalence.copyTOC);
+    assert.ok((await f.api.apply(p.token,[1]))[0].reason);
+    p=await f.api.scan();
+    const [r]=await f.api.apply(p.token,[1],undefined,undefined,()=>true);
+    assert.ok(r.journal,r.reason);
+    assert.equal(f.keep.note,toc(f.keep));assert.equal(f.copy.note,toc(f.copy));
+    if(edit){f.keep.note+='edited';await assert.rejects(()=>f.api.undo(r.journal));assert.ok(f.copy.deleted);}
+    else{await f.api.undo(r.journal);assert.ok(!f.keep.note&&!f.copy.deleted);}
+  }
+});
+test('manual edge notice review requires full page verification at execution',async()=>{
+  const f=pairFixture();f.a.parentItemID=4;f.keep.tags=[];f.keep.getField=k=>k==='url'?'https://academic.oup.com/':'PDF';
+  f.tools.parse=async data=>({totalPages:2,text:[title+' '+doi+' '+data,title+' '+doi].join('\f')});
+  let p=await f.api.scan();assert.ok(p.rows[0].equivalence.watermark);
+  assert.ok((await f.api.apply(p.token,[1]))[0].reason&&!f.copy.deleted);
+  p=await f.api.scan();f.ctx.different=true;
+  assert.ok((await f.api.apply(p.token,[1],undefined,undefined,()=>true))[0].reason&&!f.copy.deleted);
+});
+test('migration rewrites only explicitly selected hrefs and preserves printed text and escapes',()=>{
+  const a='ABCDEFG1',b='ABCDEFG2',ann='ANNOT111',other='ANNOT222';
+  const link=(key,amp,tag)=>'<a class="link" href="zotero://open-pdf/library/items/'+key+'?page=1418'+amp+'annotation='+tag+'">p1418</a>';
+  const before='<h2>'+a+'</h2>'+link(a,'&',ann)+link(a,'&amp;',ann)+link(a,'&',other);
+  const rows=[{key:ann,from:2,to:1,label:'1418'}];
+  const result=C.migrationLinks(before,a,b,rows);
+  assert.equal(result.count,2);
+  assert.equal(result.after,'<h2>'+a+'</h2>'+link(b,'&',ann).replace('page=1418','page=1')+
+    link(b,'&amp;',ann).replace('page=1418','page=1')+link(a,'&',other));
+  for(const html of [before+ann,before.replace('page=1418','page=5'),before.replace('href','data-href'),
+    before.replace(a+'?page',b+'?page'),before.replace('annotation=','annotation%3D')]){
+    assert.throws(()=>C.migrationLinks(html,a,b,rows));
+  }
+});
+test('offset migration changes just page index, sort prefix and destination label',()=>{
+  const pos={pageIndex:3,rects:[[45,25,65,55]]};
+  const before={position:JSON.stringify(pos),label:'1420',sort:'00003|002781|00408'};
+  const after=C.migrationPosition(before,4,3,'');
+  assert.deepEqual(after,{label:'1420',sort:'00002|002781|00408',position:JSON.stringify({...pos,pageIndex:2})});
+  assert.deepEqual(C.migrationPosition(after,3,4,'1420'),before);
+  assert.equal(C.migrationPosition({...before,label:'4'},4,3,'').label,'3');
+  assert.equal(C.migrationPosition(before,4,3,'1421').label,'1420');
+  assert.equal(C.migrationPosition({...before,label:'4'},4,3,'xxi').label,'xxi');
+  assert.equal(C.migrationPosition(before,4,3,'1421','1420').label,'1420');
+  for(const broken of [{sort:'00001|000001|00001'},{sort:'missing'},{position:JSON.stringify({...pos,nextPageRects:pos.rects})}])
+    assert.throws(()=>C.migrationPosition({...before,...broken},4,3,''));
+  assert.throws(()=>C.migrationPosition(before,4,0,''));
+});
+test('a partial overlap is a review conflict even for different mark types',()=>{
+  const a={key:'AAAAAA11',pages:[title]},b={...a,key:'BBBBBB22'};
+  const src={key:'CCCCC111',index:0,text:title,box:'1',rects:[[1,1,10,10]],type:'highlight'};
+  const dst={...src,key:'DDDDD222',type:'underline',box:'2',rects:[[9,2,11,10]]};
+  const review=t=>C.reviewAnnotations(a,b,[src],[t]).lines[0];
+  assert.ok(review(dst).conflict&&!review(dst).similar);
+  assert.ok(!review({...dst,rects:[[10,1,20,2]]}).conflict);
+  assert.equal(review(dst).targets[0].key,dst.key);
+});
+
+test('folio requires three consecutive unique marginal numbers including target',()=>{
+  const rows=[1,2,3].map(page=>({page,numbers:[2021,1420+page]}));
+  assert.equal(C.printedLabel(rows,2),'1422');
+  assert.equal(C.printedLabel(rows,4),'');
+  assert.equal(C.printedLabel(rows.slice(1),2),'');
+  assert.equal(C.printedLabel(rows.map(r=>({...r,numbers:[...r.numbers,r.page]})),2),'');
+});
+test('migration evidence handles missing beta and advance URLs without authorizing trash',()=>{
+  const beta='β-glucan '+title,doc={text:'-glucan '+title+' '+doi};
+  assert.equal(C.migrationIdentity(doc,beta,doi),true);
+  assert.equal(C.edition(doc,beta,doi).identity,false);
+  assert.equal(C.migrationIdentity({...doc,text:'α'+doc.text},beta,doi),false);
+  assert.equal(C.migrationIdentity({...doc,text:doc.text+' 10.1234/no'},beta,doi),false);
+  const id='10.1093/rheumatology/keaa846';
+  assert.equal(C.migrationIdentity({text:title+' https://academic.oup.com/rheumatology/advance-article/doi/'+id+'/6002797'},title,id),true);
+});
+test('reflow reconstructs lines only for an exact unique quote at the source selection',()=>{
+  const text='This long unique quote includes 25 mg per day and 5 weeks.';
+  const page=(s,y)=>C.glyphIndex([...s].map((c,i)=>[c,[i,y,i+1,y+8],i===15]),[0,0,300,200]);
+  const src=page(text,12),dst=page(text,120),m={text,rects:[[0,12,100,20]]};
+  const r=C.anchorQuote(m,src,[page('preface',3),dst]);
+  assert.deepEqual(r.rects,[[0,120,16,128],[16,120,text.length,128]]);
+  assert.equal(r.to,2);
+  assert.equal(r.sort,'00001|000000|00072');
+  assert.equal(C.anchorQuote({...m,rects:[[0,50,20,55]]},src,[dst]),null);
+  for(const s of ['25 µg','2.5 mg','25 MG','2⁵ mg'])assert.equal(C.anchorQuote(m,src,[page(text.replace('25 mg',s),120)]),null);
+  assert.equal(C.anchorQuote(m,src,[dst,dst]),null);
+  assert.equal(C.anchorQuote(m,src,[page(text+text,4)]),null);
+  assert.equal(C.overlapsRects([[1,0,2,5],[1,8,2,9]],[[1,5,2,8]]),false);
+  assert.equal(C.overlapsRects([[1,0,2,5],[1,8,2,9]],[[1,4,2,8]]),true);
+});

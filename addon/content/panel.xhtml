@@ -2,7 +2,7 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Literature Flow</title><meta charset="utf-8"/><link rel="stylesheet" href="panel.css"/></head>
 <body>
-<header><h1>Literature Flow <span class="eyebrow">0.15.1</span></h1>
+<header><h1>Literature Flow <span class="eyebrow">0.19.0</span></h1>
 <nav aria-label="工作流导航"><button id="jumpCenter">任务中心</button><button id="jumpFiles">全文与 PDF</button><button id="jumpAuto">自动处理</button><button id="jumpItems">所选文献</button></nav></header>
 <main>
 <section id="diagnosis" hidden="hidden"><h2>工作流诊断</h2><div id="diagnosticRows"></div>
@@ -84,7 +84,7 @@
 <p id="fulltextStatus" class="queue-state" role="status">正在读取全文队列…</p>
 <div class="buttons"><button id="findSelected" class="primary">找全文</button><button id="fulltextTasks">全文任务中心</button><button id="fulltextDuplicates">重复 PDF 与批注</button><button id="fulltextLogin">聚联登录</button></div>
 <details id="pdfEditions" hidden="hidden"><summary>多 PDF 整理 · 正式版、批注和 MinerU 缓存</summary>
-<p class="hint">仅检查个人库本地文件。相同副本和已确认的旧稿移入 Zotero 回收站。批注位置不兼容时新建存档笔记。文件不同但逐页一致的副本仅供手动整理。带标记的原件须逐项确认保留。自指目录完全一致时保留一套。缓存 ZIP 独立备份，撤销后可补回。损坏副本先备份，字节不同须单独核对。其他笔记、外部批注、绑定来源及未核实缓存保留。清空回收站后不能撤销。</p>
+<p class="hint">仅检查个人库本地文件。相同副本和已确认的旧稿移入 Zotero 回收站。批注位置不兼容时新建存档笔记。文件不同但逐页一致的副本仅供手动整理。带标记的原件须逐项确认保留。仅页边下载说明不同或需要复制目录的副本须逐篇确认。可展开“版本与批注预览”核对页码和冲突。单独迁移原生批注时会更新关联链接，保留两份 PDF。缓存 ZIP 独立备份，撤销后可补回。损坏副本先备份，字节不同须单独核对。其他笔记、外部批注、绑定来源及未核实缓存保留。清空回收站后不能撤销。</p>
 <div class="buttons"><button id="editionSelection">扫描所选文献或分类</button><button id="editionLibrary">扫描个人文库</button><button id="editionHistory">整理历史与撤销</button><button id="editionStop" hidden="hidden">停止</button></div>
 <p class="hint" id="editionSummary" role="status"></p>
 <div class="buttons" hidden="hidden" id="editionActions"><label class="inline"><input id="editionAll" type="checkbox"/> 全选无需单独确认项</label><button class="primary" id="editionApply" disabled="disabled">整理所选</button></div>

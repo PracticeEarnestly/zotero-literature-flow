@@ -88,6 +88,7 @@ async function testFlow(){
     r.compared=await panel.lfComparePages({bytes,marked:false},{bytes,marked:false},1,()=>false);
     expect(r.compared===1,'page check');
     try{await testEditions({dir,api,el,r,expect});}catch(e){r.editionError=String(e)+' '+String(e.stack).slice(0,450);}
+    await testMigration({dir,panel,api,el,r,expect});
     await testRecovery({dir,panel,api,el,r,expect,wait});
     expect(!r.editionError,'edition test');
     panel.close();r.passed=true;
@@ -260,4 +261,87 @@ async function testEditions({dir,api,el,r,expect}){
   const [trashed]=await api.applyEditions(broken.token,[paper.id]);
   expect(trashed.journal&&part.deleted&&!full.deleted,'prefix removal '+trashed.reason);
   await api.undoEdition(trashed.journal);expect(!part.deleted&&!full.deleted,'prefix undo');r.damaged=true;
+}
+
+// Exercise both directions of the UI boundary: selecting migration candidates
+// must not check trash checkboxes, and the API must reject implicit conflicts.
+async function testMigration({dir,panel,api,el,r,expect}){
+  const parent=new Zotero.Item('journalArticle');
+  const title='Restoring publication files with reliable document verification';
+  parent.setField('title',title);parent.setField('DOI','10.1234/example');await parent.saveTx();
+  const attach=()=>Zotero.Attachments.importFromFile({file:dir+'/complete.pdf',parentItemID:parent.id});
+  const a=await attach(),b=await attach();
+  async function mark(pdf,text,comment,rect){
+    const m=new Zotero.Item('annotation');
+    m.libraryID=parent.libraryID;m.parentItemID=pdf.id;m.annotationType='highlight';
+    m.annotationText=text;m.annotationComment=comment;m.annotationColor='#ffd400';m.annotationPageLabel='1';
+    m.annotationPosition=JSON.stringify({pageIndex:0,rects:[rect]});m.annotationSortIndex='00000|000001|00000';
+    await m.saveTx();return m;
+  }
+  const src=await mark(a,title,'source',[20,718,150,730]);
+  const target=await mark(b,title,'other',[22,718,140,730]);
+  const plain=await mark(a,'Synthetic sample for full text repair','plain',[20,678,155,692]);
+  const note=new Zotero.Item('note');note.parentItemID=parent.id;note.libraryID=parent.libraryID;
+  const html='<p><a href="zotero://open-pdf/library/items/'+a.key+'?page=1&amp;annotation='+src.key+'">page 1</a></p>';
+  note.setNote(html);await note.saveTx();
+  const args=panel.arguments[0];args.selection=[parent.id];args.collections=[];
+  await el('editionSelection').onclick();
+  const table=el('editionRows');
+  expect(!table.querySelector('input.edition-choice')&&table.querySelector('button'),'review-only row');
+  await table.querySelector('button').onclick();
+  const block=[...table.querySelectorAll('details')].find(d=>d.querySelector('summary').textContent.startsWith(a.key+' → '+b.key));
+  expect(block,'missing migration preview '+el('editionSummary').textContent);
+  const select=[...block.querySelectorAll('button')].find(v=>v.textContent==='勾选无冲突项');
+  expect(select,'missing safe selection');
+  select.click();
+  expect(!block.querySelector('[data-conflict="yes"]').checked&&block.querySelector('[data-conflict="no"]').checked&&
+    el('editionApply').disabled&&el('editionAll').disabled,'migration checkbox isolation');
+  const preview=()=>api.analyzeEditions(parent.id);
+  const run=(p,decision,confirm=()=>true)=>api.migrateEditionAnnotations(p.token,a.key,b.key,[{key:src.key,decision}],confirm);
+  const denied=async(fn,msg)=>{
+    let err;try{await fn();}catch(e){err=e;}
+    expect(err&&String(err).includes(msg),'expected '+msg+', got '+err);
+  };
+  await denied(()=>preview().then(p=>run(p,'move')),'冲突');
+  const stale=await preview();
+  src.annotationComment='changed';await src.saveTx();
+  await denied(()=>run(stale,'keep-both'),'预览后');
+  await denied(()=>preview().then(p=>run(p,'keep-both',()=>false)),'未确认');
+  const ok=await preview();
+  const result=await run(ok,'keep-both',v=>v.count===1&&v.conflicts===1&&v.links===1);
+  expect(src.parentItemID===b.id&&plain.parentItemID===a.id&&target.annotationComment==='other'&&
+    target.parentItemID===b.id&&note.getNote()===html.replace(a.key,b.key),'manual conflict resolution');
+  await denied(()=>run(ok,'keep-both'),'失效');
+  await el('editionHistory').onclick();
+  expect(table.textContent.includes('批注迁移')&&table.textContent.includes('1 个链接'),'migration history');
+  const after=note.getNote();
+  note.setNote(after+'<p>edited</p>');await note.saveTx();
+  await denied(()=>api.undoEdition(result.journal),'引用笔记');
+  expect(src.parentItemID===b.id&&note.getNote().includes('edited'),'undo cannot overwrite note');
+  note.setNote(after);await note.saveTx();
+  await api.undoEdition(result.journal);
+  expect(src.parentItemID===a.id&&target.parentItemID===b.id&&note.getNote()===html&&!a.deleted&&!b.deleted,
+    'restore migration');
+  r.migrationReview=true;
+
+  // Same quote, one line lower on the published page. Use actual PDF.js
+  // glyphs and verify that the old annotation and links survive undo.
+  const reflow=new Zotero.Item('journalArticle');
+  reflow.setField('title',title);reflow.setField('DOI','10.1234/example');await reflow.saveTx();
+  const attachFile=file=>Zotero.Attachments.importFromFile({file:dir+'/'+file+'.pdf',parentItemID:reflow.id});
+  const initial=await attachFile('complete'),published=await attachFile('published');
+  const highlight=await mark(initial,title,'reflow',[18,705,500,740]);
+  const original=highlight.annotationPosition;
+  const relocate=async decision=>{
+    const review=await api.analyzeEditions(reflow.id);
+    const line=review.pairs.find(p=>p.from===initial.key).lines[0];
+    expect(line.canMove&&line.relocation,'reflow preview '+line.state);
+    return api.migrateEditionAnnotations(review.token,initial.key,published.key,[{key:highlight.key,decision}],()=>true);
+  };
+  await denied(()=>relocate('move'),'冲突');
+  const moved=await relocate('reanchor'),rect=JSON.parse(highlight.annotationPosition).rects[0];
+  expect(highlight.parentItemID===published.id&&rect[1]>680&&rect[3]<718&&rect[2]>260,'new geometry');
+  await api.undoEdition(moved.journal);
+  expect(highlight.parentItemID===initial.id&&highlight.annotationPosition===original,'reflow undo');
+  r.reflow=true;
 }

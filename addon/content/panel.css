@@ -245,3 +245,11 @@ nav button:hover:not(:disabled) { border-color:var(--border); }
 #boardHistory { max-height:220px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
 #health { max-width:760px; margin:0; }
 #localDetails { margin-bottom:18px; }
+#editionRows details { min-width:200px; overflow-wrap:anywhere; }
+#editionRows details summary { cursor:pointer; white-space:normal; }
+#editionRows textarea { width:100%; box-sizing:border-box; }
+#editionRows .annotation-review { padding:6px 8px; margin:6px 0; border-left:3px solid var(--soft-border); }
+#editionRows .migration-selected { border-left-color:var(--accent); background:var(--notice); }
+#editionRows .migration-selected > summary::before { content:"✓ 已选　"; font-weight:600; color:var(--accent); }
+#editionRows .annotation-review label { display:flex; gap:6px; align-items:center; cursor:pointer; }
+#editionRows .buttons { display:flex; flex-wrap:wrap; gap:6px; }
