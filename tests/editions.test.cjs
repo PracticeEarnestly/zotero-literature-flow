@@ -400,3 +400,44 @@ test('reflow reconstructs lines only for an exact unique quote at the source sel
   assert.equal(C.overlapsRects([[1,0,2,5],[1,8,2,9]],[[1,5,2,8]]),false);
   assert.equal(C.overlapsRects([[1,0,2,5],[1,8,2,9]],[[1,4,2,8]]),true);
 });
+
+test('supplements and peer reviews are protected by origin, filename or first-page evidence',()=>{
+  for(const x of [{url:'https://figshare.com/articles/Supplementary_Figure_from_A/files/123.pdf'},
+    {url:'https://onlinelibrary.wiley.com/doi/suppl/10.1002/a'},
+    {url:'https://example.org/Peer%20Review%20File/a.pdf'},
+    {filename:'DataSheet_1.pdf'},{filename:'test_sm.pdf'},{filename:'article-s003.pdf'},
+    {name:'MOESM2_ESM.pdf'},{text:'Supplemental Figure S1'},{text:'Peer review file'}]){
+    assert.equal(C.edition(x,title,doi).excluded,true);
+    assert.equal(C.choosePDF([{...x,key:'D'}],title,doi),null);
+  }
+  assert.equal(C.auxiliary({url:'https://example.org/doi/pdfdirect/10.1234/a?file=supplement'}),false);
+  assert.equal(C.auxiliary({url:'https://www.cell.com/iscience/pdf/S2589-0042(24)00929-5.pdf'}),false);
+});
+test('only identical native geometry and metadata allow one-to-one consolidation',()=>{
+  const v={type:'highlight',key:'ABCDEFGH',text:'a unique passage',comment:'original',tagData:'[]',color:'red',box:'1',label:'33',sort:'s',index:3};
+  const t={...v,key:'23456789'};
+  assert.deepEqual(C.conflictAction(v,[t]),{decision:'dedupe',target:t.key});
+  assert.deepEqual(C.conflictAction(v,[{...t,comment:'translation'}]),{decision:'combine',target:t.key});
+  for(const change of [{next:true},{author:'A'},{label:'4'},{tagData:'[1]'},{related:true},{text:'other'},{box:'2'},{color:'green'},{sort:'s2'}])
+    assert.equal(C.conflictAction(v,[{...t,...change}]),null);
+  assert.equal(C.conflictAction(v,[t,t]),null);
+  const html='<blockquote>a unique passage<br>original <a href="zotero://open-pdf/library/items/ABCDEFG2?page=33&amp;annotation=ABCDEFGH">p33</a></blockquote>';
+  assert.ok(C.archivedQuote(html,v,'ABCDEFG2'));
+  assert.ok(!C.archivedQuote(html.replace('original',''),v,'ABCDEFG2'));
+  const r={key:v.key,redirect:t.key,from:4,to:4,label:'33'};
+  assert.equal(C.migrationLinks(html,'ABCDEFG2','ABCDEFG3',[r]).after,html.replace('ABCDEFG2?page=33&amp;annotation=ABCDEFGH','ABCDEFG3?page=4&amp;annotation=23456789'));
+  assert.throws(()=>C.migrationLinks(html,'ABCDEFG2','ABCDEFG3',[{...r,redirect:v.key}]));
+});
+test('historical links only fall back to a verified page with matching markup',()=>{
+  const src='<blockquote><span class="highlight">the well characterized population</span> (<a href="zotero://open-pdf/library/items/ABCDEFG2?page=33&annotation=ABCDEFGH">p33</a>)</blockquote>';
+  const find=(html,region,existing=[])=>C.oldLinks(html,'ABCDEFG2',new Set(existing),new Map([['33',4]]),region);
+  const m={text:'thewellcharacterizedpopulation',page:4};
+  const [fix]=find(src,[m]);
+  assert.equal(fix.mode,'exact');
+  assert.equal(C.repairHrefs(src,[fix]),src.replace('33&annotation=ABCDEFGH','4'));
+  assert.throws(()=>C.repairHrefs(src+src,[fix]));
+  assert.equal(find(src,[m,m])[0].mode,'same-page');
+  assert.equal(find(src,[{...m,text:'thewell-characterizedpopulation'}])[0].mode,'dash');
+  for(const values of [[src,[m],['ABCDEFGH']],[src,[{...m,page:3}]],[src+src,[m]],[src.replace('well','other'),[m]],[src.replace('p33','p34'),[m]]])
+    assert.equal(find(...values).length,0);
+});

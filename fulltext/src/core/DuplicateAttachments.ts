@@ -51,6 +51,10 @@ export class DuplicateAttachments {
   private checkCancelled() { if (this.stopped) throw new Error("扫描已取消；未修改任何附件。"); }
 
   private metadataReason(item: any) {
+    const skip=(globalThis as any).lfAuxiliary;
+    if (skip?.({name:item.getField("title"),filename:item.attachmentFilename,url:item.getField("url")})) {
+      return "补充材料或评审文件，独立保留";
+    }
     if (item.getTags?.().length || Object.keys(item.getRelations?.() || {}).length) {
       return "附件有标签或关联，请人工核对";
     }

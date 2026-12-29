@@ -4,7 +4,8 @@ var LiteratureFlow = (() => {
   let editions,health,center,engine,pack,dir,config,observer,timer,stopped=false,writeChain=Promise.resolve(),automationEpoch=0,lastReconcileAt=0;
   const debounce=new Map(),menuIDs=[],panels=new Set(),controllers=new Set(),fulltextAttempts=new Map(),mineruPreviews=new Map();
   const defaults={baseURL:'',model:'Qwen3.6-27B-AWQ-Hermes-256K',allowedGroups:[],excludedTags:[],excludedCollectionKeys:[],debounceMs:2500,intervalMs:5000,reconcileMs:300000,fulltextRetryMs:900000,bindings:{}};
-  const isFilePDF=a=>!!a&&!a.deleted&&(a.attachmentContentType==='application/pdf'||a.isPDFAttachment?.())&&a.attachmentLinkMode!==(Zotero.Attachments?.LINK_MODE_LINKED_URL??3)&&!C.supplementaryPDF(a.getField('title'))&&!C.supplementaryPDF(a.attachmentFilename);
+  const auxiliary=a=>C.auxiliary({name:a.getField('title'),filename:a.attachmentFilename,url:a.getField('url')});
+  const isFilePDF=a=>!!a&&!a.deleted&&(a.attachmentContentType==='application/pdf'||a.isPDFAttachment?.())&&a.attachmentLinkMode!==(Zotero.Attachments?.LINK_MODE_LINKED_URL??3)&&!auxiliary(a);
   const requestPattern=/^LF:Request:L([123]):([0-9a-f-]{36})$/i;
   const remoteStatusPattern=/^LF:Remote:L([123]):([0-9a-f-]{36}):(queued|running|waiting|failed|review)$/i;
   const uuid=()=>Services.uuid.generateUUID().toString().replace(/[{}]/g,'');
@@ -347,7 +348,7 @@ var LiteratureFlow = (() => {
     const candidates=[];
     for(const pdf of pdfs){
       const path=await pdf.getFilePathAsync(),available=!!path&&await IOUtils.exists(path);
-      const row={key:pdf.key,name:pdf.getField('title')||'',filename:pdf.attachmentFilename,available,path};
+      const row={key:pdf.key,url:pdf.getField('url'),name:pdf.getField('title')||'',filename:pdf.attachmentFilename,available,path};
       if(available){
         const stat=await IOUtils.stat(path);row.stat=stat;
         if(stat.size<=64*1024*1024)row.sha256=await pdfDigest(path);
@@ -378,7 +379,7 @@ var LiteratureFlow = (() => {
   async function input(item,stage,contract,guard) {
     const parent=await Zotero.Items.getAsync(item.id),atts=await Zotero.Items.getAsync(parent.getAttachments());
     const binding=config.bindings[item.scope+'/'+item.key];
-    const allPdfs=atts.filter(a=>a&&!a.deleted&&(a.attachmentContentType==='application/pdf'||a.isPDFAttachment?.())&&(binding||!C.supplementaryPDF(a.getField('title'))&&!C.supplementaryPDF(a.attachmentFilename)));
+    const allPdfs=atts.filter(a=>a&&!a.deleted&&(a.attachmentContentType==='application/pdf'||a.isPDFAttachment?.())&&(binding||!auxiliary(a)));
     // A linked URL is a web link, not a downloaded PDF file. Keep it in
     // Zotero, but do not let it compete with file-based attachments.
     const pdfs=binding ? allPdfs : allPdfs.filter(a=>a.attachmentLinkMode!==(Zotero.Attachments?.LINK_MODE_LINKED_URL ?? 3));
@@ -922,6 +923,7 @@ var LiteratureFlow = (() => {
     },
     async taskAction(ids,action,rows){const count=await engine.taskAction(ids,action,rows);for(const t of engine.state.tasks.filter(t=>ids.includes(t.id))){const item=await get(t.itemID);if(item?.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);}return count;},
     migrateEditionAnnotations:(...args)=>editions.migrate(...args),
+    repairEditionLinks:(...args)=>editions.repairLinks(...args),
     analyzeEditions:(...args)=>editions.analyze(...args),
     scanEditions:(...args)=>editions.scan(...args),
     applyEditions:(...args)=>editions.apply(...args),
@@ -1091,7 +1093,7 @@ var LiteratureFlow = (() => {
       const items=await selected(args,false);if(items.length!==1)return [];const parent=await Zotero.Items.getAsync(items[0].id),atts=await Zotero.Items.getAsync(parent.getAttachments()),rows=[];
       for(const a of atts){if(!a||a.deleted)continue;const type=a.attachmentContentType||'',title=a.getField('title')||'',link=a.attachmentLinkMode===(Zotero.Attachments?.LINK_MODE_LINKED_URL??3);let path=null,available=false,pages=null,textChars=null;
         try{if(!link){path=await a.getFilePathAsync();available=!!path&&await IOUtils.exists(path);}if(type==='application/pdf'&&available){const r=await Zotero.Fulltext.getPages(a.id);if(r)pages={indexedPages:r.indexedPages,total:r.total};const cached=Zotero.Fulltext.getItemCacheFile(a)?.path;if(cached&&await IOUtils.exists(cached)&&(await IOUtils.stat(cached)).size<=5*1024*1024)textChars=(await IOUtils.readUTF8(cached)).trim().length;}}catch{}
-        rows.push({key:a.key,title,type,link,available,pages,textChars,supplementary:type==='application/pdf'&&C.supplementaryPDF(title),markdown:/\.(md|markdown|html?)$/i.test(path||title),cache:type==='application/zip'&&/mineru/i.test(title)});
+        rows.push({key:a.key,title,type,link,available,pages,textChars,supplementary:type==='application/pdf'&&auxiliary(a),markdown:/\.(md|markdown|html?)$/i.test(path||title),cache:type==='application/zip'&&/mineru/i.test(title)});
       }return rows;
     },
     async previewMinerU(args,pdfKey,zipKey){

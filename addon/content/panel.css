@@ -253,3 +253,7 @@ nav button:hover:not(:disabled) { border-color:var(--border); }
 #editionRows .migration-selected > summary::before { content:"✓ 已选　"; font-weight:600; color:var(--accent); }
 #editionRows .annotation-review label { display:flex; gap:6px; align-items:center; cursor:pointer; }
 #editionRows .buttons { display:flex; flex-wrap:wrap; gap:6px; }
+
+#editionRows label.link-repair {display:flex;align-items:center;gap:8px;padding:4px 0}
+#editionRows .annotation-review label:has(input[type=radio]) {margin-inline-start:20px;padding:4px 0}
+#editionRows input.migration-choice {flex:none}

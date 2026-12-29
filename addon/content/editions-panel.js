@@ -44,6 +44,37 @@
         const report=await api.analyzeEditions(r.id,stopped);
         const add=(tag,text,dest=body)=>{const el=make(tag);el.textContent=text;dest.appendChild(el);return el;};
         add('p','预览 · '+(report.preferred?'推荐阅读 '+report.preferred:'阅读版本待定')+'。页码按 PDF 物理页计算，链接仅供核对。');
+        for(const pdf of new Set(report.repairs.map(v=>v.pdf))){
+          const fixes=report.repairs.filter(v=>v.pdf===pdf),box=add('details','');
+          add('summary',pdf+' · 历史链接可改为按页跳转 '+fixes.length+' 个',box);
+          add('p','仅替换失效的批注地址，保留原页码文字、摘录及评论。改后跳转到对应 PDF 页面。',box);
+          const modes={exact:'同页唯一',dash:'连字符差异','same-page':'同页多处匹配'};
+          for(const [mode,name] of Object.entries(modes)){
+            const rows=fixes.filter(v=>v.mode===mode);
+            if(!rows.length)continue;
+            const group=add('details','',box);
+            add('summary',name+' · '+rows.length+' 个',group);
+            const choices=rows.map(v=>{
+              const label=add('label','',group),input=make('input');label.className='link-repair';
+              input.type='checkbox';input.className='migration-choice';
+              label.append(input,'笔记 '+v.note+' · '+v.key+' · 印刷页 '+v.label+' → PDF 第 '+v.page+' 页');
+              return {v,input};
+            });
+            if(mode==='exact'){
+              const toggle=add('button','切换本组全选',group);
+              toggle.onclick=()=>{const yes=choices.some(x=>!x.input.checked);for(const x of choices)x.input.checked=yes;};
+            }
+            add('button','修复本组选中链接',group).onclick=()=>execute(async()=>{
+              const ids=choices.filter(x=>x.input.checked).map(x=>x.v.note+'/'+x.v.key);
+              if(!ids.length)return summary('请先选择旧链接。');
+              try{
+                const res=await api.repairEditionLinks(report.token,pdf,ids,x=>!stopped()&&confirm(
+                  '将 '+x.notes+' 篇笔记中的 '+x.count+' 个旧链接改为跳转到 '+x.pdf+' 对应页面？可在本机撤销。'),stopped);
+                summary('已修复 '+res.links+' 个按页跳转链接。');
+              }finally{body.replaceChildren();button.textContent='重新预览批注';}
+            });
+          }
+        }
         for(const p of report.pairs){
           const block=add('details','');
           add('summary',p.from+' → '+p.to+' · '+(p.extra||'版本比较')+' · '+p.lines.filter(v=>v.mapped).length+'/'+p.lines.length+' 条批注可定位',block);
@@ -63,10 +94,27 @@
             if(line.canMove){
               const label=add('label','',entry),input=make('input');
               input.type='checkbox';input.className='migration-choice';input.dataset.conflict=line.conflict?'yes':'no';
-              label.append(input,line.relocation?'我已核对目标页，按新排版重新定位本条批注':line.conflict?'我已核对冲突，迁入并保留目标已有批注':'迁移本条批注');
-              options.push({line,input});
+              label.append(input,line.relocation?'我已核对目标页，按新排版重新定位本条批注':line.conflict?'我已核对冲突，按所选方式处理':'迁移本条批注');
+              let action;
+              if(line.merge||line.archived===false){
+                action={value:'keep-both'};
+                const choose=(value,text)=>{
+                  const wrap=add('label','',entry),radio=make('input');
+                  radio.type='radio';radio.name=report.token+'-'+p.from+'-'+p.to+'-'+line.key;
+                  radio.className='migration-choice';radio.checked=value==='keep-both';
+                  radio.onchange=()=>{if(radio.checked){action.value=value;input.checked=true;input.onchange();}};
+                  wrap.append(radio,text);
+                };
+                choose('keep-both','保留双方，移动原批注');
+                if(line.merge)choose(line.merge.decision,(line.merge.decision==='dedupe'?'完全重复，链接改指':'保留两段评论，链接改指')+
+                  ' '+line.merge.target+'，来源批注进回收站');
+                if(line.archived===false)choose('archive-move','移动并补存批注笔记');
+              }
+              if(line.archived)add('p','已有笔记包含原摘录、评论和链接。',entry);
+              options.push({line,input,action});
             }
-            for(const link of line.links)add('p','原链接 '+link.url+' → '+(link.proposal||'保留原链接'),entry);
+            for(const link of line.links)add('p','原链接 '+link.url+' → '+(link.proposal||'保留原链接')+
+              (line.merge?'。选择合并时改指 '+line.merge.target+'。':''),entry);
             add('p','存档草稿（图片和手写内容请查看原批注）',entry);
             const draft=add('textarea','',entry);draft.readOnly=true;draft.rows=5;draft.value=line.draft;
           }
@@ -91,16 +139,16 @@
           for(const o of options)o.input.onchange=updateLabel;
           updateLabel();
           run.onclick=()=>execute(async()=>{
-            const choices=options.filter(o=>o.input.checked).map(({line})=>({key:line.key,decision:line.relocation?'reanchor':line.conflict?'keep-both':'move'}));
+            const choices=options.filter(o=>o.input.checked).map(({line,action})=>({key:line.key,decision:action?.value||(line.relocation?'reanchor':line.conflict?'keep-both':'move')}));
             if(!choices.length){summary('请先选择要迁移的批注，冲突项请展开单独确认。');return;}
             summary('正在核验所选批注对应页、原始引用与冲突…');
             const review=x=>!stopped()&&confirm([x.title,x.from+' → '+x.to,
-              '移动 '+x.count+' 条原生批注，更新 '+x.notes+' 篇笔记中的 '+x.links+' 个链接。',
-              '其中 '+x.conflicts+' 条在目标位置已有批注，双方都保留。',
+              '处理 '+x.count+' 条原生批注，更新 '+x.notes+' 篇笔记中的 '+x.links+' 个链接。',
+              '冲突 '+x.conflicts+' 条，其中合并并移入回收站 '+x.merged+' 条来源批注，补存 '+x.archived+' 条。',
               '保留两份 PDF 和内嵌标记。更改会同步，可在本机整理历史撤销。确认迁移？'].join('\n'));
             try{
               const result=await api.migrateEditionAnnotations(report.token,p.from,p.to,choices,review,stopped);
-              summary('已迁移 '+result.moved+' 条批注，更新 '+result.links+' 个链接。可在整理历史撤销。');
+              summary('已迁移 '+result.moved+' 条，合并 '+result.merged+' 条，补存 '+result.archived+' 条，更新 '+result.links+' 个链接。可在整理历史撤销。');
             }finally{body.replaceChildren();button.textContent='重新预览批注';}
           });
         }
@@ -157,8 +205,8 @@
       if(r.status!=='restored'){
         action=make('button');action.textContent=r.status==='prepared'?'核对并撤销':'撤销';
         action.onclick=()=>execute(async()=>{
-          if(!confirm(r.migration?'移回原批注并还原引用笔记？如果笔记、批注或附件已修改，撤销将停止。':'恢复回收站内的副本及缓存，移回批注，将本次生成且未改动的存档笔记移入回收站。该文献将停止自动整理。确定撤销？'))return;
-          await api.undoEdition(r.id);await history();summary(r.migration?'已撤销批注迁移，原链接已还原。':'已撤销，恢复的副本不会再次自动整理。若其他插件清除了缓存，可点“补回缺失缓存”。');
+          if(!confirm(r.repair?'还原该批次的笔记原链接？':r.migration?'恢复来源批注、评论与引用链接，并将本次生成的存档笔记移入回收站？如已修改，撤销将停止。':'恢复回收站内的副本及缓存，移回批注，将本次生成且未改动的存档笔记移入回收站。该文献将停止自动整理。确定撤销？'))return;
+          await api.undoEdition(r.id);await history();summary(r.repair?'已撤销历史链接修复。':r.migration?'已撤销批注迁移，原链接已还原。':'已撤销，恢复的副本不会再次自动整理。若其他插件清除了缓存，可点“补回缺失缓存”。');
         });
       }
       if(r.status==='restored'&&r.backups){
@@ -169,8 +217,8 @@
           summary('已补回 '+count+' 个缓存包。');
         });
       }
-      row(action,r.title+' · '+new Date(r.at).toLocaleString(),r.migration?
-        '批注迁移 · '+r.from+' → '+r.to+' · '+r.moved+' 条 · '+r.links+' 个链接':(r.automatic?'自动 · ':'手动 · ')+details(r));
+      row(action,r.title+' · '+new Date(r.at).toLocaleString(),r.repair?'历史链接修复 · '+r.links+' 个链接':r.migration?
+        '批注迁移 · '+r.from+' → '+r.to+' · '+r.moved+' 条 · 合并 '+(r.merged||0)+' 条 · '+r.links+' 个链接':(r.automatic?'自动 · ':'手动 · ')+details(r));
     }
     $('editionTable').hidden=!records.length;summary('本机共 '+records.length+' 次整理。清空回收站或编辑批注后可能无法撤销。');
   }

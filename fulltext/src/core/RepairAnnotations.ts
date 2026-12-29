@@ -8,8 +8,8 @@ export type RepairReview = {
 };
 
 export class RepairAnnotations {
-  static capture(attachment: any) {
-    const rows = attachment.getAnnotations(true).map((item: any) => {
+  static capture(attachment: any, activeOnly = false) {
+    const rows = attachment.getAnnotations(!activeOnly).map((item: any) => {
       if (!item?.isAnnotation?.() || !item.key || item.deleted || item.annotationIsExternal ||
           !item.isEditable?.() || item.parentID !== attachment.id || item.libraryID !== attachment.libraryID)
         throw Error("review-pdf-repair-notes");

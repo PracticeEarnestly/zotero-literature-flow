@@ -17,10 +17,16 @@ var LFCore = (() => {
   }
   const target = r => r.status === 'conflict' ? 0 : r.value === 5 ? 3 : r.value >= 2 ? 2 : 1;
   const supplementaryPDF=name=>/(?:^|[^a-z0-9])(?:supplement(?:ary|al)?|supporting[ _-]+(?:information|material)|appendix|online[ _-]+resource|suppl?\d*|mmc\d+|(?:mo)?esm\d+|supple|supinfo\d*|si[_-]\d{3}|supplementary[_-]?file\d*|reporting[ _-]summary|peer[ _-]review[ _-]file)(?:[^a-z0-9]|$)|补充(?:资料|材料|信息)|附录|supp[0-9]+\.pdf$/i.test(name||'');
+  function auxiliary(c){
+    let path=String(c.url||'').split(/[?#]/)[0];
+    try{path=decodeURIComponent(path);}catch{return true;}
+    return [c.name,c.filename,path].some(v=>supplementaryPDF(v)||
+      /(?:^|[_.\s/-])(?:s\d{3,4}(?=\.pdf$)|sm|data[_-]?sheet[_-]?\d+|additional[_ -]?file[_ -]?\d*|peer[_ -]review[_ -]file|supplementary[_ -](?:figure|table|data)\d*|suppinfo|suppl\d*|dc\d+)(?:[_.\s/-]|$)|\/doi\/suppl\/|\/supplementary[-_]materials?\/|\/bin\/[^/]*_esm\.pdf|补充(?:图|表|文件)|同行评审/i.test(v||''));
+  }
   // Filename hints may exclude a supplement, but never prove publication.
   function edition(c,title,doi){
     const text=(c.text||'').slice(0,4500),head=text.slice(0,1500);
-    const excluded=supplementaryPDF(c.name)||supplementaryPDF(c.filename)||
+    const excluded=auxiliary(c)||
       /^\s*(?:\d{1,3}|S\d{1,3})?\s*(?:table\s+S\d+[.:]|fig(?:ure)?\.?\s+S\d+[.:]|support(?:ing)? information)|(?:^|\n)\s*(?:supplement(?:ary|al)?\s+(?:data|material|information|figure|table|appendix)|(?:supporting|support) information|description of additional supplementary files|peer review file|reporting summary|correction to|erratum|corrigendum|retraction[: ]|补充(?:材料|资料)|勘误)/i.test(head);
     const disclaimer=/\b(?:accepted for publication.{0,190}not (?:yet )?been through|differences between this version and the version of record|prior to (?:copyediting|typesetting)|not the version of record)\b/i.test(head.replace(/\s+/g,' '));
     const draft=disclaimer||/\b(?:accepted[\s-]+(?:article(?!\s+(?:online|published))|manuscript|version)|author(?:'s)?[\s-]+manuscript|pre[\s-]?print|uncorrected proof|journal pre-proof|not peer reviewed)\b|录用稿|预印本|作者手稿/i.test(head);
@@ -83,6 +89,8 @@ var LFCore = (() => {
   // annotation metadata, a nonstandard link or free text blocks the edit.
   function migrationLinks(html,from,to,rows){
     const map=new Map(rows.map(r=>[r.key,r]));
+    for(const row of rows)if(row.redirect&&(!/^[A-Z0-9]{8}$/.test(row.redirect)||map.has(row.redirect)))
+      throw Error('目标批注键无效');
     let count=0;
     const re=/(<a\s+(?:[^<>]*?\s)?href=")zotero:\/\/open-pdf\/library\/items\/([A-Z0-9]{8})\?page=([1-9]\d{0,6})(&amp;|&)annotation=([A-Z0-9]{8})(")/g;
     const seen=new Map();
@@ -91,7 +99,7 @@ var LFCore = (() => {
       if(!row||key!==from)return all;
       if(+page!==row.from&&page!==row.label)throw Error('笔记链接页码与来源批注不符');
       seen.set(ann,(seen.get(ann)||0)+1);count++;
-      return head+'zotero://open-pdf/library/items/'+to+'?page='+row.to+amp+'annotation='+ann+end;
+      return head+'zotero://open-pdf/library/items/'+to+'?page='+row.to+amp+'annotation='+(row.redirect||ann)+end;
     });
     for(const key of map.keys()){
       if(html.toUpperCase().split(key).length-1!==(seen.get(key)||0))throw Error('含非标准批注引用，已停止迁移');
@@ -188,6 +196,58 @@ var LFCore = (() => {
       String(Math.floor(h-rects[0][3])).padStart(5,'0')].join('|');
     return {to:index+1,rects,sort};
   }
+  function conflictAction(mark,targets){
+    if(!['highlight','underline'].includes(mark.type)||mark.next||!mark.text||!mark.box||!mark.sort||targets.length!==1)return null;
+    const t=targets[0];
+    if(!t||t.next||mark.related||t.related||mark.author||t.author||
+      !['type','text','box','color','tagData','label','sort','index'].every(k=>mark[k]===t[k]))return null;
+    if(t.comment===mark.comment)return {decision:'dedupe',target:t.key};
+    if(!t.comment.trim()||!mark.comment.trim()||t.comment.length+mark.comment.length>8000)return null;
+    return {decision:'combine',target:t.key};
+  }
+  const quoteText=s=>s.normalize('NFC').replace(/[\s\u00ad]/gu,'');
+  function archivedQuote(html,mark,pdf){
+    if(!mark.text||!mark.key)return false;
+    return Array.from(html.matchAll(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/gi),m=>m[1]).some(block=>{
+      const body=visible(block);
+      return body.includes(mark.text)&&(!mark.comment||body.includes(mark.comment))&&
+        [...block.matchAll(/href="zotero:\/\/open-pdf\/library\/items\/([A-Z0-9]{8})\?page=(\d+)&(?:amp;)?annotation=([A-Z0-9]{8})"/g)]
+          .some(([,id,p,key])=>id===pdf&&key===mark.key&&(+p===mark.index+1||p===mark.label));
+    });
+  }
+  // Old generated notes may refer to transient PDF markup IDs. Repair to
+  // a verified physical page only. Never guess a native annotation key.
+  function oldLinks(html,pdf,existing,labels,regions){
+    const out=[];
+    if(html.length>500000)return out;
+    for(const [block] of html.matchAll(/<blockquote\b[^>]*>[\s\S]*?<\/blockquote>/gi)){
+      const hit=block.match(/^<blockquote[^>]*>\s*<span class="highlight"[^>]*>([^<]+)<\/span>/i);
+      const links=[...block.matchAll(/<a href="(zotero:\/\/open-pdf\/library\/items\/([A-Z0-9]{8})\?page=([1-9]\d{0,6})&(?:amp;)?annotation=([A-Z0-9]{8}))">p(\d+)<\/a>/g)];
+      if(!hit||links.length!==1)continue;
+      const [,url,file,n,key,label]=links[0];
+      if(file!==pdf||n!==label||existing.has(key)||html.toUpperCase().split(key).length!==2)continue;
+      const page=labels.get(n),q=quoteText(visible(hit[1]));
+      if(!page||q.length<5||q.length>4096)continue;
+      const at=regions.filter(r=>r.page===page);
+      const exact=at.filter(r=>r.text===q);
+      // Dashes are considered only for page fallback; never normalize
+      // numerical ranges, signs or units into a different annotation.
+      const wrap=s=>s.replace(/(?<=\p{L})[-–](?=\p{L})/gu,'');
+      const near=!exact.length&&q.length>=24&&at.some(r=>wrap(r.text)===wrap(q));
+      if(!exact.length&&!near)continue;
+      out.push({key,url,page,label,mode:exact.length===1?'exact':exact.length?'same-page':'dash',
+        replacement:'zotero://open-pdf/library/items/'+pdf+'?page='+page});
+    }
+    return out;
+  }
+  function repairHrefs(html,rows){
+    for(const {url,replacement} of rows){
+      const old='href="'+url+'"';
+      if(html.split(old).length!==2)throw Error('旧链接不唯一或已变化');
+      html=html.replace(old,'href="'+replacement+'"');
+    }
+    return html;
+  }
   function acceptedVersionOf(candidate,selected,title,doi){
     const a=edition(candidate,title,doi),b=edition(selected,title,doi);
     return !a.excluded&&!b.excluded&&a.draft&&a.exact&&!a.other&&!b.draft&&b.identity;
@@ -217,7 +277,7 @@ var LFCore = (() => {
   }
   function choosePDF(candidates,title,doi,meta) {
     if(!candidates.length)return null;
-    if(candidates.length===1)return candidates[0].key;
+    if(candidates.length===1)return edition(candidates[0],title,doi).excluded?null:candidates[0].key;
     const evidence=new Map(candidates.map(c=>[c,meta?readingEvidence(c,title,doi,meta):{}]));
     const ordered=candidates.filter(c=>!edition(c,title,doi).excluded&&!evidence.get(c).companion).sort((a,b)=>a.key.localeCompare(b.key));
     if(ordered.some(c=>!c.available))return null;
@@ -814,6 +874,6 @@ var LFCore = (() => {
       await this.save();
     }
   }
-  return {stages,escape,visible,finalStageInstruction,rating,target,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
+  return {stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
 })();
 if (typeof module !== 'undefined') module.exports = LFCore;
