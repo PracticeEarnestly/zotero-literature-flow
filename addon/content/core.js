@@ -349,8 +349,79 @@ var LFCore = (() => {
       const line=header.replace(/[–—]/g,'-').replace(/\s+/g,' ');
       issue=new RegExp('\\b'+volume+' *(?:[:,]|\\| *no\\. *\\d+ *\\|) *'+range[1]+' *- *'+range[2]+'\\b','i').test(line);
     }
-    const companion=!same&&/^nature reviews\b/i.test(text.trim())&&/\bresearch highlights\b/i.test(text);
+    const companion=!same&&(!edition(c,title,doi).exact&&/^(?:nature reviews\b[\s\S]*?)?research highlights\b/i.test(text.trim())||
+      /^\d{4}[/-]\d{1,2}[/-]\d{1,2} \d{1,2}:\d{2}/.test(text.trim())&&/all journals|submit manuscript|skip to/i.test(text.slice(0,1500)));
     return {same,issue,companion};
+  }
+  // Classification and reading preferences never authorize a removal.
+  function readingRole(c,title,doi,meta={}){
+    const text=(c.text||'').slice(0,10000).normalize('NFKC').replace(/(10\.\d{4,9}\/)\s+/g,'$1');
+    const head=text.trim().slice(0,1500),flat=head.replace(/\s+/g,' ');
+    const e=edition({...c,text},title,doi),v=readingEvidence({...c,text},title,doi,meta);
+    const names=[c.name,c.filename,c.url,flat.slice(0,300)].join(' ');
+    if(/peer[ _-]?review[ _-]?(?:file|history|report)|reviewer[ _-]?(?:comments?|report)|response to reviewers|审稿意见/i.test(names))return {role:'评审文件'};
+    if(auxiliary(c)||/\b(?:supplement(?:ary|al)?|supporting) (?:information|material|appendix|figures?|tables?|data)\b|reporting summary/i.test(flat.slice(0,280)))
+      return {role:'补充材料'};
+    if(e.excluded)return {role:'非主文或勘误'};
+    if(/^\d{4}[/-]\d{1,2}[/-]\d{1,2} \d{1,2}:\d{2}/.test(flat)&&/all journals|submit manuscript|skip to|https?:\/\//i.test(flat))
+      return {role:'网页打印件'};
+    const highlight=/^(?:nature reviews\b.{0,160}?)?research highlights\b/i.test(flat)||/^nature reviews\b/i.test(flat)&&/research highlights/i.test(text);
+    const id=String(doi||'').trim().toLowerCase().replace(/^https?:\/\/doi\.org\//,'');
+    const own=highlight&&e.exact&&id&&Array.from(text.matchAll(/\bdoi:\s*(10\.\d{4,9}\/[-._;()/:a-z0-9]+)/ig))
+      .some(m=>m[1].toLowerCase()===id);
+    if(highlight&&!own)return {role:'研究短评'};
+    if(!(e.identity||v.same||own))return {role:'题名或 DOI 待核对'};
+    const draft=e.draft||/differences between this version and the version of record|author manuscript;|not the version of record/i.test(text.slice(0,3300).replace(/\s+/g,' '));
+    const issue=!draft&&(v.issue||(/^\d+$/.test(meta.volume)&&/^\d+[-–—]\d+$/.test(meta.pages)&&
+      new RegExp('\\bVol\\. *'+meta.volume+'\\b.{0,65}\\bpp\\.? *'+meta.pages.replace(/[–—]/g,'-')+'\\b','i').test(text.replace(/[–—]/g,'-').replace(/\s+/g,' '))));
+    return {role:draft?'稿件':issue?'卷页匹配':own?'本条目短评':'主文',main:true,draft,issue};
+  }
+  function readingPlan(candidates,title,doi,meta){
+    const docs=candidates.map(c=>({...c,...readingRole(c,title,doi,meta)}));
+    const main=docs.filter(d=>d.main),valid=main.filter(d=>!d.draft);
+    const hold={key:null,reason:'版本证据不足，保留原选择'};
+    if(!valid.length||docs.some(d=>!d.available))return hold;
+    const issue=valid.filter(d=>d.issue);
+    if(issue.length===1)return {key:issue[0].key,reason:'卷号和起止页与条目一致'};
+    if(main.length>1&&valid.length===1)return {key:valid[0].key,reason:'另一版本含稿件声明'};
+    if(main.length===2&&valid.length===2){
+      const [a,b]=valid.slice().sort((x,y)=>x.count-y.count);
+      const plan=pageAlignment(a.text.split('\f'),b.text.split('\f'));
+      if(plan.extra&&plan.equal===plan.total&&plan.total===a.count&&b.count===a.count+1)
+        return {key:a.key,reason:plan.extra+'，其余 '+plan.total+' 页文字一致，保留两份目录与链接'};
+    }
+    if(main.length>=2&&valid.length===main.length&&valid.every(d=>d.count===valid[0].count)){
+      const marked=valid.filter(d=>d.native||d.marks);
+      if(marked.length===1)return {key:marked[0].key,reason:'同题同 DOI 同页数，优先有批注的版本'};
+      const native=marked.filter(d=>d.native);
+      if(native.length===1)return {key:native[0].key,reason:'同题同 DOI 同页数，优先原生批注所在版本'};
+    }
+    return hold;
+  }
+  function embeddedQuote(mark,chars){
+    if(!['Highlight','Underline'].includes(mark.type)||!mark.rects?.length)return '';
+    const parts=[],seen=new Set();
+    for(const [l,b,r,t] of mark.rects){
+      let line='';
+      for(const [i,[c,rect,br,space]] of chars.entries()){
+        const x=(rect[0]+rect[2])/2,y=(rect[1]+rect[3])/2;
+        if(x<l||x>r||y<b||y>t||seen.has(i))continue;
+        seen.add(i);line+=c+(br||space?' ':'');
+      }
+      if(!line.trim())return '';
+      parts.push(line.trim());
+    }
+    const quote=parts.join(' ').replace(/\s+/g,' ').trim();
+    return quote.length<=4096&&!/[\p{Co}\p{Cc}\uFFFD]/u.test(quote)?quote:'';
+  }
+  function embeddedArchived(notes,m){
+    const clean=s=>quoteText(s).replace(/(?<=\p{L})[-–](?=\p{L})/gu,'');
+    return notes.some(html=>[...html.matchAll(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/gi)].some(([,block])=>{
+      if(!block.includes('zotero://open-pdf/library/items/'+m.key+'?page='))return false;
+      if(block.includes('LF-'+m.fingerprint))return true;
+      const old=block.match(/<span class="highlight"[^>]*>([^<]+)<\/span>/i);
+      return !!old&&!!m.quote&&!m.comment&&clean(visible(old[1]))===clean(m.quote);
+    }));
   }
   function choosePDF(candidates,title,doi,meta) {
     if(!candidates.length)return null;
@@ -951,6 +1022,6 @@ var LFCore = (() => {
       await this.save();
     }
   }
-  return {stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,linkPages,linkIdentity,linkCandidates,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
+  return {readingPlan,readingRole,embeddedQuote,embeddedArchived,stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,linkPages,linkIdentity,linkCandidates,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
 })();
 if (typeof module !== 'undefined') module.exports = LFCore;

@@ -493,3 +493,37 @@ test('structured fallback preserves URI, exact position, citation and surroundin
   for(const text of [html.replace('correctly','incorrectly'),html+html,html.replace('%7B','%XX')])
     assert.equal(C.linkCandidates(text,args).length,0);
 });
+test('reading classification distinguishes matching highlights, web prints and supplementary material',()=>{
+  const role=(head,extra={})=>C.readingRole({...doc('x',head),...extra},title,doi);
+  assert.equal(role('Research Highlights Original Article DOI 10.1111/other').role,'研究短评');
+  assert.equal(role('Research Highlights doi:'+doi).role,'本条目短评');
+  assert.equal(role('2026/11/7 08:51 Frontiers | All journals').role,'网页打印件');
+  assert.equal(role('iScience, Volume 23 Supplemental Information').role,'补充材料');
+  assert.equal(role('Primary',{filename:'Peer_Review_File.pdf'}).role,'评审文件');
+  assert.equal(role('Primary',{filename:'DataSheet_1.pdf'}).main,undefined);
+  assert.equal(role('Primary',{url:'https://test.invalid/bin/extra_esm.pdf'}).main,undefined);
+});
+test('read preference requires agreement, handles covers and never changes the removal selector',()=>{
+  const a={...doc('A','Vol. 38, No. 2, February 2023, pp 300–312.'),count:1};
+  const b={...doc('B','Online early'),count:1,marks:5};
+  const pick=(a,b)=>C.readingPlan([a,b],title,doi,{volume:'38',pages:'300-312'}).key;
+  assert.equal(pick(a,b),'A');
+  assert.equal(C.choosePDF([a,b],title,doi),null);
+  assert.equal(pick(a,{...b,available:false}),null);
+  const cover={...a,key:'C',text:'Elsevier has created a COVID-19 resource centre permission\f'+a.text,count:2};
+  assert.equal(pick(a,cover),'A');
+  assert.equal(pick(a,{...cover,text:cover.text+' changed'}),null);
+  assert.equal(pick({...b,marks:0,key:'D'},b),'B');
+  assert.equal(pick({...b,key:'D'},b),null);
+});
+test('extract glyphs by center in quad order and suppress only known archive sources',()=>{
+  const m={key:'BBBBBBBB',page:1,type:'Highlight',rects:[[0,0,2,1],[0,1,2,2]],fingerprint:'abcd'};
+  const chars=[['B',[0,1,1,2]],['A',[0,0,1,1]],['x',[3,3,4,4]]];
+  assert.equal(C.embeddedQuote(m,chars),'A B');
+  assert.equal(C.embeddedQuote(m,chars.slice(1)),'');
+  assert.equal(C.embeddedQuote({...m,type:'Square'},chars),'');
+  const block='<blockquote><span class="highlight">A B</span><a href="zotero://open-pdf/library/items/BBBBBBBB?page=1">p1</a></blockquote>';
+  assert.equal(C.embeddedArchived([block],{...m,quote:'AB'}),true);
+  assert.equal(C.embeddedArchived([block],{...m,key:'AAAAAAAA',quote:'AB'}),false);
+  assert.equal(C.embeddedArchived([block],{...m,quote:'AB',comment:'other'}),false);
+});

@@ -159,7 +159,46 @@
           '预览完成。请展开一个迁移方向，冲突项默认跳过。两份 PDF 均保留。':'仅供核对，没有可直接迁移的原生批注。');
       }finally{button.disabled=false;}
     });
-    area.append(button);const detail=make('div');detail.textContent=r.reason;detail.appendChild(body);row(area,r.title,detail);
+    area.append(button);
+    if(!r.linksOnly){
+      const inspect=make('button');inspect.textContent='主文选择与内嵌批注';area.append(inspect);
+      inspect.onclick=()=>execute(async()=>{
+        body.replaceChildren();
+        const p=await api.reviewEditionSet(r.id,stopped);
+        for(const d of p.docs){
+          const line=make('p');line.textContent=d.key+' · '+d.role+' · '+(d.count||'?')+' 页 · 原生 '+d.native+' · 内嵌 '+d.marks+(d.toc?' · 附件笔记或目录':'');
+          body.append(line);
+        }
+        const why=make('p');why.textContent=p.reason+(p.prior?' · 已选 '+p.prior:'');body.append(why);
+        const detail=make('details'),head=make('summary');
+        head.textContent='可存档 '+p.count+' 条，跳过 '+(p.rows.length-p.count)+' 条';detail.append(head);
+        for(const m of p.rows){
+          const line=make('p');line.textContent=[m.key,'第 '+m.page+' 页',m.type,m.skip,m.quote,m.comment].filter(Boolean).join(' · ');detail.append(line);
+        }
+        body.append(detail);
+        for(const m of p.native){
+          const line=make('p');line.textContent='可另存原生批注 · '+m.key+' · 第 '+m.page+' 页 · '+m.text;detail.append(line);
+        }
+        function action(prefer,archive,label,native=false){
+          const b=make('button');b.textContent=label;body.append(b);
+          b.onclick=()=>execute(async()=>{
+            try{
+              await api.applyEditionSet(p.token,{prefer,archive,native},v=>confirm(
+                (v.native?'在 '+p.native[0].key+' 上另存 '+v.native+' 条可同步的原生批注。':'')+
+                (v.key?'本机优先阅读 '+v.key+'。':'')+(v.count?'新建可同步的摘录笔记，共 '+v.count+' 条。':'')+
+                '保留所有原件、原批注和缓存。确定继续？'),stopped);
+              summary('已保存。可在整理历史撤销。');
+            }finally{body.replaceChildren();}
+          });
+        }
+        if(p.native.length)action(false,false,'另存原生批注（'+p.native.length+'）',true);
+        if(p.key)action(true,false,'优先阅读 '+p.key);
+        if(p.count)action(false,true,'保存摘录笔记');
+        if(p.key&&p.count)action(true,true,'同时保存选择和摘录');
+        summary('请展开摘录核对。页面链接指向原文件，不迁移或删除原批注。');
+      });
+    }
+    const detail=make('div');detail.textContent=r.reason;detail.appendChild(body);row(area,r.title,detail);
   }
   const details=r=>(r.equivalence?(r.equivalence.watermark?'仅页边下载标记不同 ':'逐页一致 ')+r.equivalence.pages+' 页 · '+(r.equivalence.marked?'保留内嵌批注原件 · ':''):'')+
     (r.backups?'独立备份 '+r.backups+' 个缓存包 · ':'')+(r.equivalence?.copyTOC?'复制目录并更新链接 · ':r.tocCount?'相同目录 '+r.tocCount+' 份 · ':'')+
@@ -215,8 +254,8 @@
       if(r.status!=='restored'){
         action=make('button');action.textContent=r.status==='prepared'?'核对并撤销':'撤销';
         action.onclick=()=>execute(async()=>{
-          if(!confirm(r.repair?'还原该批次的笔记原链接？':r.migration?'恢复来源批注、评论与引用链接，并将本次生成的存档笔记移入回收站？如已修改，撤销将停止。':'恢复回收站内的副本及缓存，移回批注，将本次生成且未改动的存档笔记移入回收站。该文献将停止自动整理。确定撤销？'))return;
-          await api.undoEdition(r.id);await history();summary(r.repair?'已撤销历史链接修复。':r.migration?'已撤销批注迁移，原链接已还原。':'已撤销，恢复的副本不会再次自动整理。若其他插件清除了缓存，可点“补回缺失缓存”。');
+          if(!confirm(r.reading?'撤销本次阅读设置，将本次生成且未改动的摘录移入回收站？':r.repair?'还原该批次的笔记原链接？':r.migration?'恢复来源批注、评论与引用链接，并将本次生成的存档笔记移入回收站？如已修改，撤销将停止。':'恢复回收站内的副本及缓存，移回批注，将本次生成且未改动的存档笔记移入回收站。该文献将停止自动整理。确定撤销？'))return;
+          await api.undoEdition(r.id);await history();summary(r.reading?'已撤销本次选择及摘录。':r.repair?'已撤销历史链接修复。':r.migration?'已撤销批注迁移，原链接已还原。':'已撤销，恢复的副本不会再次自动整理。若其他插件清除了缓存，可点“补回缺失缓存”。');
         });
       }
       if(r.status==='restored'&&r.backups){
@@ -227,7 +266,7 @@
           summary('已补回 '+count+' 个缓存包。');
         });
       }
-      row(action,r.title+' · '+new Date(r.at).toLocaleString(),r.repair?'历史链接修复 · '+r.links+' 个链接':r.migration?
+      row(action,r.title+' · '+new Date(r.at).toLocaleString(),r.reading?'主文选择 · '+(r.key||'未变')+' · 内嵌摘录 '+r.count+' 条 · 原生 '+r.native+' 条':r.repair?'历史链接修复 · '+r.links+' 个链接':r.migration?
         '批注迁移 · '+r.from+' → '+r.to+' · '+r.moved+' 条 · 合并 '+(r.merged||0)+' 条 · '+r.links+' 个链接':(r.automatic?'自动 · ':'手动 · ')+details(r));
     }
     $('editionTable').hidden=!records.length;summary('本机共 '+records.length+' 次整理。清空回收站或编辑批注后可能无法撤销。');

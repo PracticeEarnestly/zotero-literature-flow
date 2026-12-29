@@ -11,7 +11,8 @@ window.lfComparePages=async function(left,right,count,stop){
     let tail='';
     for(let i=0;i<bytes.length;i+=8192){
       const block=tail+String.fromCharCode(...bytes.subarray(i,i+8192));
-      requireMatch(!/\/(?:ByteRange|EmbeddedFile|JavaScript|RichMedia|Encrypt|Launch|OCProperties)\b/.test(block)&&
+      if(left.archiveOnly)requireMatch(!/\/(?:JavaScript|RichMedia|Encrypt|Launch)\b/.test(block),'含主动操作或加密，需单独检查');
+      else requireMatch(!/\/(?:ByteRange|EmbeddedFile|JavaScript|RichMedia|Encrypt|Launch|OCProperties)\b/.test(block)&&
         (left.inspectOnly||left.noteLinks||left.layoutOnly||left.migrate||!/\/AcroForm\b/.test(block)),
         '存在签名、表单、图层、嵌入对象或操作，保留原件');
       tail=block.slice(-64);
@@ -22,11 +23,12 @@ window.lfComparePages=async function(left,right,count,stop){
     jobs.push(job);
     job.onPassword=()=>job.destroy();
     const pdf=await job.promise;
-    requireMatch(pdf.numPages===expected,'PDF 页数不一致');
+    requireMatch(left.archiveOnly?pdf.numPages>0&&pdf.numPages<=300:pdf.numPages===expected,'PDF 页数不一致');
     const meta=await pdf.getMetadata();
     requireMatch(!meta.info.IsAcroFormPresent&&!meta.info.IsXFAPresent&&!meta.info.EncryptFilterName&&
-      !await pdf.getAttachments()&&!await pdf.hasJSActions()&&!await pdf.getFieldObjects(),
+      (left.archiveOnly||!await pdf.getAttachments())&&!await pdf.hasJSActions()&&!await pdf.getFieldObjects(),
       '含表单、内嵌附件、脚本或加密，需单独检查');
+    if(left.archiveOnly)return pdf;
     const layers=await pdf.getOptionalContentConfig();
     requireMatch(!layers.getOrder()?.length,'含可选图层，需单独核对');
     return pdf;
@@ -142,6 +144,25 @@ window.lfComparePages=async function(left,right,count,stop){
   }
   try{
     const a=await open(left.bytes);
+    // Passive extraction only. Never render, open embedded files, follow
+    // actions or treat this output as evidence for deleting a document.
+    if(left.archiveOnly){
+      requireMatch(!right&&!left.migrate&&!left.noteLinks&&!left.layoutOnly&&!left.inspectOnly,'无效的提取模式');
+      const marks=await embedded(a),pages=[];
+      let size=0;
+      for(let i=0;i<a.numPages;i++){
+        requireMatch(!stop()&&!window.closed,'已停止');
+        const p=await a.getPage(i+1),data=await a.getPageData({pageIndex:i});
+        size+=data.chars.length;
+        requireMatch(size<=800000,'文件文字过多，保留原件');
+        const text=data.chars.map(c=>c.c+(c.lineBreakAfter?'\n':c.spaceAfter?' ':'')).join('');
+        const chars=p.rotate===0&&p.userUnit===1?
+          data.chars.map(c=>[c.c,c.rect,!!c.lineBreakAfter,!!c.spaceAfter]):[];
+        pages.push({text,chars,view:p.view});p.cleanup();
+      }
+      const clean=!await a.getAttachments()&&!(await a.getOptionalContentConfig()).getOrder()?.length;
+      return {pages,marks,clean,labels:await a.getPageLabels()};
+    }
     if(left.inspectOnly)return await embedded(a);
     if(left.layoutOnly||left.noteLinks){
       const pages=[];

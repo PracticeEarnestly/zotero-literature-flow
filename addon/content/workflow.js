@@ -384,7 +384,7 @@ var LiteratureFlow = (() => {
     // Zotero, but do not let it compete with file-based attachments.
     const pdfs=binding ? allPdfs : allPdfs.filter(a=>a.attachmentLinkMode!==(Zotero.Attachments?.LINK_MODE_LINKED_URL ?? 3));
     const candidates=!binding && pdfs.length>1 ? await pdfCandidates(pdfs,!!guard) : [];
-    const autoKey=candidates.length ? C.choosePDF(candidates,parent.getField('title'),parent.getField('DOI'),
+    const autoKey=candidates.length ? editions.preferred(parent,candidates)||C.choosePDF(candidates,parent.getField('title'),parent.getField('DOI'),
       {volume:parent.getField('volume'),pages:parent.getField('pages')}) : null;
     const pdf=binding ? pdfs.find(p=>p.key===binding.pdf) : pdfs.length===1 ? pdfs[0] : pdfs.find(p=>p.key===autoKey);
     if(!pdf)throw new Error(binding ? 'review-pdf-binding-missing' : pdfs.length>1 ? 'waiting-main-pdf-selection' : allPdfs.length ? 'waiting-local-pdf' : 'waiting-pdf');
@@ -922,6 +922,8 @@ var LiteratureFlow = (() => {
       await engine.serial(async()=>{engine.state.reviveCancelledOnPDF=!!revive;await engine.save();});return engine.state.reviveCancelledOnPDF;
     },
     async taskAction(ids,action,rows){const count=await engine.taskAction(ids,action,rows);for(const t of engine.state.tasks.filter(t=>ids.includes(t.id))){const item=await get(t.itemID);if(item?.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);}return count;},
+    reviewEditionSet:(...args)=>editions.reviewSet(...args),
+    applyEditionSet:(...args)=>editions.applySet(...args),
     migrateEditionAnnotations:(...args)=>editions.migrate(...args),
     repairEditionLinks:(...args)=>editions.repairLinks(...args),
     scanNoteLinks:(...args)=>editions.scanLinks(...args),

@@ -91,6 +91,29 @@ async function testFlow(){
     await testMigration({dir,panel,api,el,r,expect});
     await testRecovery({dir,panel,api,el,r,expect,wait});
     expect(!r.editionError,'edition test');
+    const sample=new Zotero.Item('journalArticle');
+    sample.setField('title','Restoring publication files with reliable document verification');
+    sample.setField('DOI','10.1234/example');await sample.saveTx();
+    const attachReading=file=>Zotero.Attachments.importFromFile({file:dir+'/'+file+'.pdf',parentItemID:sample.id});
+    const marked=await attachReading('embedded'),plain=await attachReading('complete');
+    const review=()=>api.reviewEditionSet(sample.id);
+    const p=await review();
+    expect(p.count===1&&p.key===marked.key&&p.native.length===1,'embedded preview '+JSON.stringify(p));
+    const copied=await api.applyEditionSet(p.token,{native:true},v=>v.native===1);
+    expect(plain.getAnnotations().length===1&&!(await review()).native.length,'native copy');
+    await api.undoEdition(copied.journal);
+    expect(!plain.getAnnotations().length&&!marked.deleted&&!plain.deleted,'native undo');
+    const saved=await api.applyEditionSet((await review()).token,{archive:true,prefer:true},()=>true);
+    const again=await review();
+    expect(!again.key&&!again.count&&again.prior===marked.key,'archive idempotence');
+    const n=await Zotero.Items.getAsync(sample.getNotes()[0]),html=n.getNote();
+    n.setNote(html+'<p>Edit</p>');await n.saveTx();
+    let blocked=false;try{await api.undoEdition(saved.journal);}catch(e){blocked=String(e).includes('已修改');}
+    expect(blocked,'edited note protection');
+    n.setNote(html);await n.saveTx();
+    await api.undoEdition(saved.journal);
+    expect(!sample.getNotes().length&&(await review()).key===marked.key,'reading undo');
+    r.embedded=true;
     panel.close();r.passed=true;
   }catch(e){r.error=String(e)+' '+String(e.stack).slice(0,450);}
   await IOUtils.writeUTF8(dir+'/check.json',JSON.stringify(r));

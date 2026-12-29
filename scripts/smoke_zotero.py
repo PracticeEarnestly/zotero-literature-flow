@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 
 
-def article(edition=None):
+def article(edition=None, marked=False):
     """One-page synthetic article, padded before the trailer for truncation tests."""
     lines = ["Restoring publication files with reliable document verification", "DOI 10.1234/example",
              "Synthetic sample for full text repair and annotation integrity verification."]
@@ -19,20 +19,22 @@ def article(edition=None):
         b"(" + line.encode() + b") Tj" for line in lines) + b" ET"
     data = b"%PDF-1.4\n" + b"% unused padding for test\n" * 440
     offsets = []
+    annots = b" /Annots [6 0 R]" if marked else b""
+    mark = [b"<< /Type /Annot /Subtype /Highlight /Rect [18 714 400 735] /QuadPoints [18 735 400 735 18 714 400 714] /C [1 1 0] /P 3 0 R >>"] if marked else []
     for index, obj in enumerate([
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R" + annots + b" >>",
         b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    ], 1):
+    ] + mark, 1):
         offsets.append(len(data))
         data += f"{index} 0 obj\n".encode() + obj + b"\nendobj\n"
     pos = len(data)
-    data += b"xref\n0 6\n0000000000 65535 f \n"
+    data += f"xref\n0 {len(offsets)+1}\n0000000000 65535 f \n".encode()
     for offset in offsets:
         data += f"{offset:010d} 00000 n \n".encode()
-    return data + f"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{pos}\n%%EOF\n".encode()
+    return data + f"trailer\n<< /Size {len(offsets)+1} /Root 1 0 R >>\nstartxref\n{pos}\n%%EOF\n".encode()
 
 
 def fixture():
@@ -75,6 +77,7 @@ def main():
     (profile / "fixture.pdf").write_bytes(fixture())
     (profile / "published.pdf").write_bytes(article("Version of Record"))
     (profile / "accepted.pdf").write_bytes(article("Accepted Manuscript"))
+    (profile / "embedded.pdf").write_bytes(article(marked=True))
     (profile / "complete.pdf").write_bytes(article())
     (profile / "truncated.pdf").write_bytes(article()[:-70])
     shutil.copy(package, profile / "extensions/literatureflow@zotero.local.xpi")
