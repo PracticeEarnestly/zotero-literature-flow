@@ -4,11 +4,11 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 
-function verifier(data: Uint8Array, opts: { missing?: boolean; size?: number; readError?: boolean; pages?: number } = {}) {
+function verifier(data: Uint8Array, opts: { missing?: boolean; size?: number; readError?: boolean; pages?: number; risk?: (text:string)=>string } = {}) {
   const source = readFileSync(new URL("../src/core/PdfVerifier.ts", import.meta.url), "utf8")
     .replace(/^import .*$/gm, "").replace(/^export /gm, "");
   const context: any = {
-    TextDecoder,
+    TextDecoder, lfSourceRisk:opts.risk,
     Zotero:{PDFWorker:{_enqueue:(f:any)=>f(),_query:async()=>({extractedPages:opts.pages??2,totalPages:2})}},
     IOUtils: {
       exists: async () => !opts.missing,
@@ -52,4 +52,11 @@ test("new download requires both PDF markers and all pages to parse",async()=>{
   await assert.rejects(verifier(bytes(prefix)).verifyStructure("x"),/结束标记/);
   await assert.rejects(verifier(bytes(prefix+"%%EOF"),{pages:1}).verifyStructure("x"),/全部 PDF 页面/);
   await verifier(bytes(prefix+"%%EOF")).verifyStructure("x");
+});
+
+test("an excluded source cannot satisfy download verification or damaged-file replacement by DOI",()=>{
+  const v=verifier(bytes("x"),{risk:t=>t.includes("withdrawn")?"withdrawn":""});
+  const doi="10.1234/paper",text=doi+" withdrawn";
+  assert.equal(v.verifyText(text,{doi}).status,"review");
+  assert.equal(v.matchesRepair(text,doi,"Paper title"),false);
 });

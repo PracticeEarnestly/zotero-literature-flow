@@ -277,3 +277,9 @@ nav button:hover:not(:disabled) { border-color:var(--border); }
 #effortRows label { display:inline-flex; flex-direction:row; align-items:center; margin:2px; padding:7px; font-size:14px; border-radius:6px; cursor:pointer; }
 #effortRows label:has(:checked) { background:var(--notice); color:var(--accent); font-weight:600; }
 #effortRows input { min-height:0; width:16px; height:16px; padding:0; margin:0; accent-color:var(--accent); }
+#wholeReport .buttons { flex-wrap:wrap; gap:8px; }
+#wholeSearch { flex:1 1 250px; min-width:0; max-width:100%; }
+#wholeRows label { display:inline-flex; align-items:center; gap:4px; margin-right:12px; }
+#wholeRows .boardTitle { max-width:100%; overflow-wrap:anywhere; }
+#wholeFeedback { white-space:pre-line; overflow-wrap:anywhere; }
+.reviewFinding { border-inline-start:3px solid var(--accent); margin:6px 0; padding-inline-start:9px; }

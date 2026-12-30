@@ -15,6 +15,8 @@ Object.assign(reasonLabels,{
   'retry-empty-response':'未收到正文，保留原响应并重试一次',
   'output-empty-or-reasoning':'未收到可用的最终正文',
   'output-repeated-stage':'与前级正文高度重复，未写入笔记',
+  'review-withdrawn':'文件是撤回声明，请另取正式主文',
+  'review-abstract':'文件疑似摘要网页，请补取并确认正式主文',
   'review-auxiliary':'疑似补充材料，已阻止分析，请核对附件角色',
   'waiting-source-update':'正在复查已确认的来源',
   'section-patch':'仅补全缺失章节',
@@ -136,26 +138,89 @@ async function renderSourceCatalog(){
   $('attachments').textContent=rows.length?rows.map(a=>{const type=a.type==='application/pdf'?'PDF':a.cache?'MinerU 缓存':a.markdown?'文本':'其他';const local=a.link?'网页链接':a.available?'本机可用':'本机未下载';const pages=a.pages&&Number.isFinite(a.pages.total)?` · 索引 ${a.pages.indexedPages??'?'} / ${a.pages.total} 页`:'';return `${type} · ${a.title||a.key} · ${local}${pages}${a.textChars===0?' · 无可读全文，可能为扫描件':''}${a.supplementary?' · 可能为补充材料':''}`;}).join('\n'):'请选择一篇文献以检查附件。';
   clearCachePreview();$('cacheStatus').textContent='请选择 PDF 和缓存，然后检查来源与页数。';$('bind').disabled=queueState?.role!=='executor';
 }
-let fullReport=null,scanFilter='ready',scanLimit=50;
+let fullReport=null,scanFilter='',scanLimit=50;
+const picked=new Set();
+const finding=r=>r.findings.some(f=>!['merged','aux'].includes(f.group));
+const hasFinding=(r,k)=>r.findings.some(f=>f.group===k);
+const healthGroups={
+  issues:['需核对',r=>finding(r)||r.issues.length&&!r.held||r.active.length],
+  source:['全文来源风险',r=>hasFinding(r,'source')],
+  updated:['正式版候选',r=>hasFinding(r,'updated')],
+  geo:['数据编号待核对',r=>hasFinding(r,'geo')],
+  index:['PDF 或 MinerU 异常',r=>hasFinding(r,'index')||hasFinding(r,'cache')||r.issues.includes('缺主文')],
+  ready:['近期可补齐',r=>r.eligible],higher:['高评分缺项',r=>r.level>1&&r.missing.length],
+  history:['历史缺项',r=>r.protectedHistory&&r.missing.length],
+  choice:['L1 版本',r=>r.choices||r.l1Choice],saved:['已存结果',r=>r.saved.length],
+  held:['人工保留或取消',r=>r.held],extra:['含独立附件',r=>r.aux.length],
+  merged:['合并前缓存',r=>hasFinding(r,'merged')],log:['操作记录',r=>r.log.length],
+  ok:['正常完成',r=>r.severity==='ok'],all:['全部',()=>true]
+};
+const feedback=text=>{$('wholeFeedback').textContent=text;};
+function selectable(r){
+  return scanFilter==='index'?r.reindex.length===1:scanFilter==='ready'?r.eligible:
+    scanFilter==='higher'&&r.protectedHistory&&!r.issues.length&&!r.held&&!finding(r);
+}
+function chooseFilter(key){
+  scanFilter=key;scanLimit=50;picked.clear();feedback('');showInspection();
+}
+function selectionLabel(){
+  $('wholeSelect').textContent=picked.size?'清空勾选（'+picked.size+'）':'勾选前 10 篇';
+  for(const id of ['historyPlan','wholeFill','wholeIndex'])$(id).disabled=!picked.size;
+}
 function showInspection(){
-  const rows=fullReport.rows;
-  const groups={choice:['L1 版本',r=>r.choices||r.l1Choice],higher:['高评分缺项',r=>r.level>1&&r.missing.length],ready:['可补齐',r=>r.eligible],saved:['已存结果',r=>r.saved.length],
-    issues:['需核对',r=>r.issues.length&&!r.cancelled.length],
-    history:['历史缺项',r=>r.protectedHistory&&r.missing.length],cancel:['取消保留',r=>r.cancelled.length],
-    extra:['含独立附件',r=>r.aux.length],all:['全部',()=>true]};
+  if(!fullReport)return;
+  const rows=fullReport.rows,query=$('wholeSearch').value.trim().toLowerCase();
   const buttons=$('wholeFilters'),list=$('wholeRows');buttons.replaceChildren();list.replaceChildren();
-  for(const [key,[label,match]] of Object.entries(groups)){
+  for(const [key,[label,match]] of Object.entries(healthGroups)){
     const b=make('button');b.textContent=label+' '+rows.filter(match).length;b.setAttribute('aria-pressed',String(scanFilter===key));
-    b.onclick=()=>{scanFilter=key;scanLimit=50;showInspection();};buttons.appendChild(b);
+    b.dataset.group=key;b.onclick=()=>chooseFilter(key);buttons.appendChild(b);
   }
-  const shown=rows.filter(groups[scanFilter][1]);
-  for(const row of shown.slice(0,scanLimit)){
+  const shown=rows.filter(healthGroups[scanFilter][1]).filter(r=>!query||
+    [r.title,r.key,...r.files,...r.aux,...r.findings.map(f=>f.text)].join(' ').toLowerCase().includes(query));
+  const visible=shown.slice(0,scanLimit),canPick=visible.filter(selectable);
+  $('wholeSelect').hidden=!canPick.length;
+  $('wholeSelect').onclick=()=>{
+    if(picked.size)picked.clear();else for(const row of canPick.slice(0,10))picked.add(row.key);
+    showInspection();
+  };
+  for(const row of visible){
     const line=make('div'),b=make('button'),hint=make('div');
+    if(selectable(row)){
+      const label=make('label'),box=make('input');box.type='checkbox';box.checked=picked.has(row.key);
+      box.setAttribute('aria-label','选择 '+row.title);
+      box.onchange=()=>{
+        if(box.checked&&picked.size>=10){box.checked=false;feedback('每批最多勾选 10 篇');return;}
+        if(box.checked)picked.add(row.key);else picked.delete(row.key);
+        selectionLabel();
+      };
+      label.append(box,' 选择');line.append(label);
+    }
     b.className='boardTitle';b.textContent=row.title;
-    b.onclick=()=>api.locateAudit(row).catch(e=>message(e.message));hint.className='hint';
+    b.onclick=()=>api.locateAudit(row).catch(e=>feedback(e.message));hint.className='hint';
     hint.textContent=[row.key,'主文候选 '+row.files.length,'独立附件 '+row.aux.length,
-      ...row.levels.map((n,i)=>'L'+(i+1)+' '+(labels[n]||n)),auditLabel(row),...row.requests.map(r=>'跨设备 L'+r.level+' '+(labels[r.state]||r.state)),...row.saved.map(s=>s.stage+(s.usable?' 可复核已存结果':' 需核对来源或输出'))].filter(Boolean).join(' · ');
+      ...row.levels.map((n,i)=>'L'+(i+1)+' '+(labels[n]||n)),auditLabel(row),...row.requests.map(r=>'跨设备 L'+r.level+' '+(labels[r.state]||r.state)),...row.saved.map(s=>s.stage+(s.usable?' 可复核已存结果':' 需核对来源或输出')),
+      ...row.active.map(t=>t.stage+' '+(taskLabels[t.status]||t.status)+' '+(reasonLabels[t.reason]||t.reason||''))].filter(Boolean).join(' · ');
     line.append(b,hint);list.appendChild(line);
+    const action=(label,fn)=>{
+      const btn=make('button');btn.textContent=label;btn.onclick=async()=>{
+        btn.disabled=true;
+        try{if(await fn()){await inspectAll();feedback('已更新，可在操作记录中核对。');}}
+        catch(e){feedback(e.message);}finally{btn.disabled=false;}
+      };line.append(btn);
+    };
+    for(const issue of row.findings){
+      const detail=make('div');detail.textContent=issue.text;detail.className='reviewFinding';line.append(detail);
+      if(issue.action)action('核对编号并修正',()=>api.fixGeo(issue.action,v=>confirm(
+        v.title+'\n'+v.note+' · '+v.stage+'\n笔记片段\n'+v.context+'\n原文片段\n'+v.excerpt+
+        '\n仅将这一处 '+v.wrong+' 改为 '+v.right+'？将先备份笔记。更改会随 Zotero 同步。')));
+    }
+    if(scanFilter==='log')for(const e of row.log){
+      const detail=make('div');
+      detail.textContent=new Date(e.at).toLocaleString()+' · '+(e.note||e.pdf)+' · '+
+        ({geo:e.stage+' 修改 '+e.wrong+' → '+e.right+(e.undone?'（已撤销）':''),undo:'恢复编号',index:'索引已完整',incomplete:'索引仍需核对'}[e.type]);
+      line.append(detail);
+    }
+    if(row.undo)action('撤销编号修正',()=>api.undoGeo(row,row.undo,v=>confirm(v.title+'\n恢复 '+v.note+' 修正前的 '+v.wrong+'？')));
     if(row.backupCandidate&&row.levels[1]==='complete'){
       const restore=make('button');restore.textContent='核对备份摘要';
       restore.onclick=async()=>{restore.disabled=true;try{
@@ -174,43 +239,58 @@ function showInspection(){
     }
   }
   $('wholeMore').hidden=shown.length<=scanLimit;
-  $('historyPlan').hidden=scanFilter!=='higher'||!shown.length;
-  const ready=rows.filter(r=>r.eligible);
-  $('wholeFill').hidden=!ready.length||scanFilter!=='ready';
-  $('wholeFill').textContent='补齐前 '+Math.min(10,ready.length)+' 篇';
-  $('wholeSummary').textContent='只读核对 '+rows.length+' 篇 · 可补齐 '+ready.length+' 篇 · 历史或已移除条目的任务 '+fullReport.orphan.length+' 项。各分类可重叠。';
+  $('historyPlan').hidden=scanFilter!=='higher'||!canPick.length;
+  $('wholeIndex').hidden=scanFilter!=='index'||!canPick.length;
+  $('wholeFill').hidden=scanFilter!=='ready'||!canPick.length;
+  selectionLabel();
+  $('wholeSummary').textContent='只读巡检 '+rows.length+' 篇 · 当前显示 '+visible.length+' / '+shown.length+
+    ' 篇 · 历史或已移除条目的任务 '+fullReport.orphan.length+' 项。各分类可重叠。';
 }
 async function inspectAll(){
-  $('historyPlan').hidden=true;
-  $('wholeScan').disabled=true;$('wholeReport').hidden=false;fullReport=null;
+  if($('wholeScan').disabled)return;
+  $('wholeScan').disabled=true;$('wholeReport').hidden=false;fullReport=null;picked.clear();feedback('');
   for(const id of ['wholeRows','wholeFilters'])$(id).replaceChildren();
-  $('wholeFill').hidden=$('wholeMore').hidden=true;$('wholeSummary').textContent='正在核对文献、附件与已存结果…';
+  for(const id of ['wholeFill','wholeMore','wholeSelect','historyPlan','wholeIndex'])$(id).hidden=true;
+  $('wholeSummary').textContent='正在核对文献、附件与已存结果…';
   try{
-    fullReport=await api.auditLibrary();scanLimit=50;
-    scanFilter=fullReport.eligible?'ready':fullReport.rows.some(r=>r.issues.length)?'issues':'all';showInspection();
+    fullReport=await api.auditLibrary(n=>{$('wholeSummary').textContent='已只读核对 '+n+' 篇…';});scanLimit=50;
+    scanFilter ||= fullReport.rows.some(healthGroups.issues[1])?'issues':fullReport.eligible?'ready':'all';
+    showInspection();
   }catch(e){$('wholeSummary').textContent=e.message;}finally{$('wholeScan').disabled=false;}
 }
+$('wholeSearch').oninput=()=>{if(fullReport)chooseFilter(scanFilter);};
 $('wholeScan').onclick=inspectAll;
 $('wholeMore').onclick=()=>{scanLimit+=50;showInspection();};
-$('wholeFill').onclick=async()=>{
-  const r=fullReport,keys=r.rows.filter(x=>x.eligible).slice(0,10).map(x=>x.key);
-  if(!keys.length||!confirm('重新核验并补齐列表前 '+keys.length+' 篇？可能调用模型。保留已取消任务和历史基线。'))return;
-  $('wholeFill').disabled=true;
-  try{const n=await api.recoverAudit(r.token,keys);message('新增 '+n+' 个阶段任务');await inspectAll();}
-  catch(e){message(e.message);}finally{$('wholeFill').disabled=false;}
-};
-$('historyPlan').onclick=async()=>{
-  const report=fullReport,rows=report.rows.filter(r=>r.level>1&&r.missing.length&&!r.issues.length&&!r.cancelled.length).slice(0,10);
-  if(!rows.length)return message('没有可预览的历史缺项');
-  $('historyPlan').disabled=true;
-  try{
-    const preview=await api.previewHistory(rows.map(r=>r.id));
-    if(!preview.items.length)return message('本批主文或笔记需核对，未新增任务');
-    const titles=preview.items.map(x=>x.missing.join('、')+' · '+rows.find(r=>r.id===x.id).title);
-    if(report===fullReport&&await api.startHistory(preview.token,preview.items.map(x=>x.key),v=>confirm(
-      '依次补齐 '+v.count+' 篇，最多 '+v.stages+' 个阶段。将调用模型并新建独立笔记，保留原笔记和附件。\n'+titles.join('\n'))))await refreshQueue();
-  }catch(e){message(e.message);}finally{$('historyPlan').disabled=false;}
-};
+function batch(id,run){
+  $(id).onclick=async()=>{
+    const report=fullReport,rows=report.rows.filter(r=>picked.has(r.key)&&selectable(r));
+    if(!rows.length)return;
+    $(id).disabled=true;
+    try{await run(report,rows);}catch(e){feedback(e.message);}finally{selectionLabel();}
+  };
+}
+batch('wholeFill',async(r,rows)=>{
+  if(!confirm('重新核验并补齐下列阶段？可能调用模型。\n'+rows.map(x=>x.missing.join('、')+' · '+x.title).join('\n')))return;
+  const n=await api.recoverAudit(r.token,rows.map(x=>x.key));await inspectAll();feedback('新增 '+n+' 个阶段任务');
+});
+batch('wholeIndex',async(r,rows)=>{
+  const result=await api.repairIndex(rows.map(x=>x.reindex[0].token),lines=>r===fullReport&&confirm(
+    '仅重建以下本地 PDF 的 Zotero 全文索引，不替换原文件。索引无法撤销，等待任务可能继续。\n'+lines.join('\n')));
+  if(result){await inspectAll();feedback('索引完整 '+result.ok+' 篇，仍需核对 '+result.incomplete+' 篇，跳过 '+result.skipped+' 篇');}
+});
+batch('historyPlan',async(report,rows)=>{
+  const preview=await api.previewHistory(rows.map(r=>r.id));
+  const skipped=preview.skipped.map(x=>rows.find(r=>r.id===x.id).title+' · '+x.reason);
+  if(report!==fullReport)return;
+  feedback(skipped.length?'已跳过\n'+skipped.join('\n'):'已核验 '+rows.length+' 篇');
+  if(!preview.items.length)return;
+  const titles=preview.items.map(x=>x.missing.join('、')+' · '+x.pdf+' · '+rows.find(r=>r.id===x.id).title);
+  if(await api.startHistory(preview.token,preview.items.map(x=>x.key),v=>confirm(
+    '依次补齐 '+v.count+' 篇，最多 '+v.stages+' 个阶段。将调用模型并新建独立笔记，保留原笔记和附件。\n'+titles.join('\n')+
+    (skipped.length?'\n跳过 '+skipped.length+' 篇，原因见巡检结果。':'')))){
+    picked.clear();showInspection();await refreshQueue();
+  }
+});
 $('recoverHeld').onclick=async()=>{
   const job=queueState?.historicalBatch;
   try{

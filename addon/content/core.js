@@ -24,6 +24,9 @@ var LFCore = (() => {
     for(const m of String(c.url||'').matchAll(/[?&](?:file|filename|download)=([^&#]+)/ig)){
       try{const v=decodeURIComponent(m[1]);if(/\.pdf$/i.test(v))filenames.push(v);}catch{return true;}
     }
+    // A journal supplement issue can contain regular, individually paginated articles.
+    path=path.replace(/^(https?:\/\/academic\.oup\.com\/[^/]+\/article(?:-pdf)?\/\d+)\/supplement_\d+\/(?=(?:iv|s)?\d+\/\d+\/[^/]+\.pdf$)/i,'$1/');
+    if(/\/suppdata\//i.test(path))return true;
     return [c.name,c.filename,path,...filenames].some(v=>supplementaryPDF(v)||
       /(?:^|[_.\s/-])(?:s\d{3,4}(?=\.pdf$)|sm|data[_-]?sheet[_-]?\d+|additional[_ -]?file[_ -]?\d*|peer[_ -]review[_ -]file|supplementary[_ -](?:figure|table|data)\d*|suppinfo|suppl\d*|dc\d+)(?:[_.\s/-]|$)|\/doi\/suppl\/|\/supplementary[-_]materials?\/|\/bin\/[^/]*_esm\.pdf|补充(?:图|表|文件)|同行评审/i.test(v||''));
   }
@@ -32,9 +35,33 @@ var LFCore = (() => {
     if(/^\s*S\d+\s+/i.test(text||'')&&/\b(?:supporting information|supplementary (?:materials?|information))\b/i.test(text.slice(0,1500)))return true;
     return /^\s*(?:(?:page\s*)?\d{1,3}\s+)?(?:suppl(?:ement(?:ary|al)?)?\.?\s+(?:information|materials?|figures?|tables?|data|appendix|methods?)|supporting (?:information|materials?)|(?:table|figure|fig\.?)\s+S\d+[.:]|peer review file|reporting summary|补充(?:材料|信息|图|表))/i.test(String(text||'').slice(0,350));
   }
+  // Reading evidence only. No positive match here authorizes a file operation.
+  function sourceRisk(text){
+    const raw=String(text||''),head=raw.slice(0,2400).replace(/^\s*#{1,6}\s+/gm,'');
+    if(/\b(?:the authors have withdrawn this (?:manuscript|preprint)|this (?:preprint|manuscript) has been withdrawn|withdrawal notice|notice of withdrawal)\b/i.test(head))return 'withdrawn';
+    if(raw.length<20000&&/https?:\/\/[^\s]+\/(?:abstract|abs)\/?(?:[?#\s)]|$)/i.test(raw)&&
+       !/(?:^|\n)\s*(?:\d+\.?\s*)?(?:materials and methods|methods|discussion|references)\s*(?:\n|$)/im.test(raw))return 'abstract';
+    if(auxiliaryHead(head)||/\bICMJE disclosure form\b|\belectronic supplementary material\s*\(ESI\)|(?:^|\n)\s*(?:supplementary materials and methods|supplemental material|supplementary appendix)\s*\r?\n|\bSupp\.?\s*\d+\.?\s+Supplemental (?:Figure|Table)\s*\d+/i.test(head.slice(0,1100)))return 'auxiliary';
+    return '';
+  }
+  function readingIdentity(text,title,doi){
+    // Normalize a second URL glued to a DOI, never an arbitrary suffix.
+    const head=String(text||'').slice(0,4500).replace(/(10\.\d{4,9}\/[-._;()/:a-z0-9]+?)(?=https?:\/\/)/ig,'$1 ')
+      .replace(/(10\.\d{4,9}\/)[ \t]+(?=[a-z0-9])/ig,'$1');
+    const clean=String(doi||'').trim().toLowerCase().replace(/^https?:\/\/(?:dx\.)?doi\.org\//,'');
+    const ids=(head.match(/\b10\.\d{4,9}\/[-._;()/:a-z0-9]+/ig)||[]).map(x=>x.toLowerCase().replace(/[.,;]+$/,''));
+    const exactDOI=!!clean&&ids.length>0&&ids.every(x=>x===clean);
+    const normalized=visible(title||'').normalize('NFKC').replace(/\u02bc/g,"'");
+    // Do not change the text sent to a model. A notice about online material
+    // may occur on the first page of the article itself.
+    const probe=head.replace(/(?:^|\n)\s*Supplementary Information\s*\n\s*The online version contains supplementary material/ig,'\nOnline resources');
+    const ev=edition({text:probe},normalized,clean);
+    const font=!!(exactDOI&&!ev.exact&&/[A-Z0-9][+−–-](?:\s|$)/.test(normalized));
+    return {...ev,exactDOI,font,risk:sourceRisk(text),notice:head!==probe};
+  }
   function edition(c,title,doi){
     const text=(c.text||'').slice(0,4500),head=text.slice(0,1500);
-    const excluded=auxiliary(c)||auxiliaryHead(head)||
+    const excluded=auxiliary(c)||!!sourceRisk(c.text)||
       /^\s*(?:\d{1,3}|S\d{1,3})?\s*(?:table\s+S\d+[.:]|fig(?:ure)?\.?\s+S\d+[.:]|support(?:ing)? information)|(?:^|\n)\s*(?:supplement(?:ary|al)?\s+(?:data|material|information|figure|table|appendix)|(?:supporting|support) information|description of additional supplementary files|peer review file|reporting summary|correction to|erratum|corrigendum|retraction[: ]|补充(?:材料|资料)|勘误)/i.test(head);
     const disclaimer=/\b(?:accepted for publication.{0,190}not (?:yet )?been through|differences between this version and the version of record|prior to (?:copyediting|typesetting)|not the version of record)\b/i.test(head.replace(/\s+/g,' '));
     const draft=disclaimer||/\b(?:accepted[\s-]+(?:article(?!\s+(?:online|published))|manuscript|version)|author(?:'s)?[\s-]+manuscript|pre[\s-]?print|uncorrected proof|journal pre-proof|not peer reviewed)\b|录用稿|预印本|作者手稿/i.test(head);
@@ -590,7 +617,12 @@ var LFCore = (() => {
     const groups=new Map();
     for(const c of ordered){const identity=c.sha256?'sha:'+c.sha256:'key:'+c.key;if(!groups.has(identity))groups.set(identity,c);}
     const main=[...groups.values()];
-    if(main.length===1)return main[0].key;
+    if(main.length===1){
+      // If an abstract printout was discarded, require affirmative evidence
+      // before switching to the remaining copy.
+      if(candidates.some(c=>sourceRisk(c.text))&&!readingIdentity(main[0].text,title,doi).identity)return null;
+      return main[0].key;
+    }
     const issue=main.filter(c=>evidence.get(c).issue&&!edition(c,title,doi).draft);
     if(issue.length===1&&main.every(c=>evidence.get(c).same||edition(c,title,doi).identity))return issue[0].key;
     const published=main.filter(c=>{const e=edition(c,title,doi);return !e.draft&&e.identity;});
@@ -986,6 +1018,8 @@ var LFCore = (() => {
       const ids=s=>new Set(Array.from(s.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]+/gu,' ').normalize('NFKC')
         .matchAll(/(?<![A-Za-z0-9])GSE\s*([0-9]{1,10})(?![A-Za-z0-9])/gi),m=>'GSE'+m[1]));
       const known=ids(source);
+      // A word glued to the left of a series ID is not a new accession.
+      for(const m of source.matchAll(/\b(?:cohort|dataset|series|for|from|accession)(GSE\d{4,10})(?![a-z0-9])/ig))known.add(m[1].toUpperCase());
       for(const id of ids(answer)){
         if(known.has(id))continue;
         // A flattened reference number cannot be inferred reliably. Keep a
@@ -1441,6 +1475,6 @@ var LFCore = (() => {
       await this.save();
     }
   }
-  return {seriesReview,changedUnits,unmatchedSeries,cleanEfforts,nextEffort,totalTokens,chatStream,transient,sameHeading,structuredButler,decision,patchable,fillSections,repeatedStage,auxiliaryHead,letterSlice,versionWarnings,glyphEvidence,quoteRisks,embeddedSelection,readingPlan,readingRole,embeddedQuote,embeddedArchived,stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,linkPages,linkIdentity,linkCandidates,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
+  return {sourceRisk,readingIdentity,seriesReview,changedUnits,unmatchedSeries,cleanEfforts,nextEffort,totalTokens,chatStream,transient,sameHeading,structuredButler,decision,patchable,fillSections,repeatedStage,auxiliaryHead,letterSlice,versionWarnings,glyphEvidence,quoteRisks,embeddedSelection,readingPlan,readingRole,embeddedQuote,embeddedArchived,stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,linkPages,linkIdentity,linkCandidates,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
 })();
 if (typeof module !== 'undefined') module.exports = LFCore;

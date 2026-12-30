@@ -38,6 +38,7 @@ export class PdfVerifier {
 
   // Replacing an existing file requires stronger evidence than classifying a new import.
   static matchesRepair(text: string, doi: string, title: string): boolean {
+    if ((globalThis as any).lfSourceRisk?.(text)) return false;
     const front = text.slice(0, 14000).split(/\n\s*(?:references|bibliography|literature cited|参考文献)\s*\n/i, 1)[0];
     const target = doi.trim().replace(/^doi\s*:\s*/i, "").replace(/^https?:\/\/(dx\.)?doi\.org\//i, "").toLowerCase();
     if (target) {
@@ -97,6 +98,9 @@ export class PdfVerifier {
       };
     }
 
+    if ((globalThis as any).lfSourceRisk?.(text)) {
+      return { status: "review", reason: "疑似摘要网页、撤回声明或补充材料，请核对正式主文。" };
+    }
     // Ignore citations in the bibliography when deciding article identity.
     text = text.slice(0, 14000).split(/\n\s*(?:references|bibliography|literature cited|参考文献)\s*\n/i, 1)[0];
     const doi = normalizeDOI(entry.doi || (entry.queryType === "doi" ? entry.queryText : ""));

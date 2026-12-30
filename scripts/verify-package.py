@@ -18,7 +18,7 @@ with zipfile.ZipFile(p) as z:
     for asset in ('panel.css','panel.js','dashboard.js','health-panel.js','page-check.js','editions-panel.js'):
         assert f'{asset}?v={v}'.encode() in z.read('content/panel.xhtml')
     assert z.read('FullTextFlow-LICENSE')==(root/'fulltext/LICENSE').read_bytes()
-    assert z.read('content/editions.js') and z.read('content/health.js') and z.read('content/health-panel.js')
+    assert z.read('content/review.js') and z.read('content/editions.js') and z.read('content/health.js') and z.read('content/health-panel.js')
     assert b'class RepairAnnotations' in z.read('content/fulltext/module.js')
     assert [n for n in z.namelist() if n.endswith('manifest.json')]==['manifest.json']
     for dialog in ('task-manager','duplicate-manager','auth-window'):

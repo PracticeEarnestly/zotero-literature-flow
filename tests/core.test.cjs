@@ -598,3 +598,32 @@ test('separate probable attached citation digits from genuinely missing series',
  assert.deepEqual(C.seriesReview('GSE11016960 GSE23456⁹','GSE110169 GSE23456 GSE88888'),{citations:['GSE110169'],missing:['GSE88888']});
  assert.deepEqual(C.seriesReview('GSE1234567 GSE12345','GSE12345'),{citations:[],missing:[]});
 });
+
+test('reading risk distinguishes abstract printouts, withdrawal and figure-only material from article text',()=>{
+ const title='Evidence from the analysis of related cohorts',doi='10.1234/paper';
+ const abstract=title+'\nhttps://journal.example/article/123/abstract\nAbstract and authors';
+ assert.equal(C.sourceRisk(abstract),'abstract');
+ assert.equal(C.sourceRisk(abstract+'\nMethods\nObservations\nReferences\nBibliography'),'');
+ assert.equal(C.sourceRisk('Cover\nThe authors have withdrawn this manuscript.'),'withdrawn');
+ assert.equal(C.sourceRisk('Vector WT 2 Supp. 1 Supplemental Figure 1. Samples'),'auxiliary');
+ const candidates=[{key:'old',text:abstract,available:true},{key:'second',text:title,available:true}];
+ assert.equal(C.choosePDF(candidates,title,doi),null);
+ candidates[1].text+='\n'+doi;
+ assert.equal(C.choosePDF(candidates,title,doi),'second');
+});
+test('journal supplement issue and DOI joining are reading evidence only',()=>{
+ const title='Markers of the positive response in CXCR6- cells',doi='10.1234/paper';
+ const issue='https://academic.oup.com/example/article-pdf/59/Supplement_4/iv58/123456/a.pdf';
+ assert.equal(C.auxiliary({url:issue}),false);
+ assert.equal(C.auxiliary({url:issue,filename:'supplementary.pdf'}),true);
+ assert.equal(C.auxiliary({url:'https://example.com/suppdata/ab/file.pdf'}),true);
+ const text=title+'\n'+doi+'https://journal.example/paper\nSupplementary Information\nThe online version contains supplementary material';
+ const v=C.readingIdentity(text,title,doi);
+ assert(v.exactDOI&&v.identity&&v.notice&&!v.excluded);
+ assert(!C.readingIdentity(text+'\n10.1234/different',title,doi).identity);
+ assert(C.readingIdentity(text.replace('6-','62'),title,doi).font);
+});
+test('distinguish a glued cohort label from a possible trailing citation',()=>{
+ assert.deepEqual(C.seriesReview('cohortGSE39582, GSE11016960','GSE39582 and GSE110169 and GSE41038'),
+  {missing:['GSE41038'],citations:['GSE110169']});
+});

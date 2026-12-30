@@ -19,7 +19,7 @@ function runtime(acquisition){
  Components.classes['@mozilla.org/security/hash;1'].createInstance=()=>({SHA256:1,init(){this.h=crypto.createHash('sha256');},update(b){this.h.update(b);},finish(){return this.h.digest('latin1');}});
  const IOUtils={exists:async p=>files.has(p),read:async p=>Buffer.from(files.get(p)),copy:async(a,b)=>files.set(b,files.get(a)),readUTF8:async p=>{if(!files.has(p))throw new Error('not found');return files.get(p);},writeUTF8:async(p,v)=>files.set(p,v),makeDirectory:async()=>{},stat:async()=>({size:3,lastModified:123})};
  const context=vm.createContext({acquisition,Zotero,Services,Components,IOUtils,PathUtils:path.posix,TextEncoder,AbortController,rootURI:'resource://test/',setTimeout:(fn,ms)=>{const id=++timerID;timers.push({id,fn,ms});return id;},clearTimeout:id=>{const index=timers.findIndex(t=>t.id===id);if(index>=0)timers.splice(index,1);},ChromeUtils:{importESModule:()=>({FilePicker:class{modeOpen=0;modeSave=1;returnCancel=1;file='/export.json';init(){}appendFilter(){}async show(){return 0;}}})},fetch:async(url,options)=>{assert(!tx);requests++;return {ok:true,json:async()=>url.endsWith('/models')?{data:[{id:'test'}]}:{choices:[{finish_reason:'stop',message:{content:'A supported finding.\nDATA_AVAILABILITY: NotReported\nDATA_ACCESSION: Not reported\nZOTERO_TAGS_JSON_START\n{"evidence":["Evidence:E2"]}\nZOTERO_TAGS_JSON_END'}}]}};}});
- for(const f of ['lib/markdown-it.min.js','core.js','notes.js','center.js','health.js','editions.js','workflow.js'])vm.runInContext(fs.readFileSync('addon/content/'+f,'utf8'),context,{filename:f});
+ for(const f of ['lib/markdown-it.min.js','core.js','notes.js','center.js','health.js','review.js','editions.js','workflow.js'])vm.runInContext(fs.readFileSync('addon/content/'+f,'utf8'),context,{filename:f});
  return {context,Zotero,Services,logins,files,items,menus,timers,parent,lib,collections,openedNotes,get requests(){return requests;},get saves(){return saves;},get commits(){return commits;},get args(){return args;},async start(){await context.LiteratureFlow.startup();menus[0].menus[0].menus[0].onCommand(null,{items:[parent]});},async configure(){await args.api.configure({role:'executor',baseURL:'http://localhost:9527/v1',model:'test'},'local-test-key');await args.api.resume();},async tick(){await timers.shift().fn();}};
 }
 test('host adapter startup is standby, menus register once, selection is read-only',async()=>{const r=runtime();await r.start();assert.equal(r.menus.length,3);const v=await r.args.api.view(r.args,false);assert.equal(v.role,'reader-standby');assert.equal(r.requests,0);assert.equal(r.saves,0);assert.equal(v.items[0].input.mode,'PDF_TEXT');await r.context.LiteratureFlow.shutdown();});
@@ -931,4 +931,115 @@ test('locating a problem selects its parent and focuses Zotero without touching 
  await assert.rejects(api.locate(task.id),/已移除/);
  await assert.rejects(api.locate('stale'),/已移除/);
  assert.equal(events.length,2);assert.equal(r.requests+r.commits,0);
+});
+
+test('a new personal note cannot invalidate a choice, but another summary can',async()=>{
+ const r=await historyFixture(),api=r.args.api;
+ function add(id,ai){
+  const note={id,key:'OLD'+id,getTags:()=>ai?[{tag:'AI-Generated'}]:[],getNote:()=>ai?
+   '<p>AI 管家 - Study</p><p>SUMMARY: Enough text to document an old summary '+id+'</p>':'<p>Personal figure caption</p>'};
+  r.items.set(id,note);r.parent.notes.push(id);
+ }
+ add(80,true);add(81,true);r.parent.tags=['AI:L1'];await api.chooseL1(1,'OLD81',()=>true);
+ add(82,false);assert.equal((await api.auditLibrary()).rows[0].l1Choice,'OLD81');
+ add(83,true);assert.equal((await api.auditLibrary()).rows[0].levels[0],'conflict');
+ assert.equal(r.saves,0);
+});
+test('non-article inputs stop before inference even with a single native attachment',async()=>{
+ for(const [text,reason] of [['https://a.example/1/abstract\nShort summary','abstract'],
+  ['The authors have withdrawn this manuscript','withdrawn'],['WT Supp. 1 Supplemental Figure 1. Text','auxiliary']]){
+  const r=runtime();r.files.set('/cache/pdf',text);await r.start();await r.configure();
+  await r.args.api.action(r.args,false,'fill',1);await r.tick();
+  const t=(await r.args.api.queue()).tasks[0];
+  assert.equal(t.reason,'review-'+reason);assert.equal(r.requests,0);assert.equal(r.saves,0);
+ }
+});
+test('review only flags a better source when it matches both title and DOI',async()=>{
+ const r=runtime(),title='A long descriptive title about different populations';
+ r.parent.getField=k=>k==='title'?title:k==='DOI'?'10.1234/real':'';
+ await r.start();await r.configure();const api=r.args.api;
+ await api.action(r.args,false,'fill',1);await r.tick();
+ const before=r.saves,requests=r.requests;
+ const path=[...r.files.keys()].find(k=>k.includes('/responses/')),e=JSON.parse(r.files.get(path));
+ e.input.text='https://journal.example/1/abstract\nAbstract';r.files.set(path,JSON.stringify(e));
+ r.files.set('/cache/pdf',e.input.text);
+ r.items.set(4,{...r.items.get(2),id:4,key:'FORMAL01'});r.parent.getAttachments=()=>[2,4];
+ r.Zotero.Fulltext.getItemCacheFile=a=>({path:a.id===4?'/cache/new':'/cache/pdf'});
+ r.files.set('/cache/new',title+'\n10.1234/other');
+ const check=async()=>(await api.auditLibrary()).rows[0].findings.map(f=>f.group);
+ assert((await check()).includes('source'));assert(!(await check()).includes('updated'));
+ r.files.set('/cache/new',title+'\n10.1234/real');
+ assert((await check()).includes('updated'));
+ const notices=[];
+ r.Zotero.ProgressWindow=class{changeHeadline(text){notices.push(text);}addDescription(){}show(){}startCloseTimer(){}};
+ for(let i=0;i<2;i++){
+  runtime.lastObserver.notify('add','item',[4]);
+  await r.timers.splice(r.timers.findIndex(t=>t.ms===2500),1)[0].fn();
+ }
+ assert.deepEqual(notices,['检测到正式版候选']);
+ assert.equal(r.saves,before);assert.equal(r.requests,requests);
+});
+test('GEO repair is a single confirmed edit, requires fresh evidence and supports conservative undo',async()=>{
+ const r=runtime(),source='GSE41038 is the identifier. We used GSE41038 again.';
+ r.Zotero.Notes={_editorInstances:[]};r.files.set('/cache/pdf',source);await r.start();await r.configure();const api=r.args.api;
+ const fetch=r.context.fetch;
+ r.context.fetch=async(...args)=>{
+  const response=await fetch(...args),body=await response.json();
+  body.choices[0].message.content=body.choices[0].message.content.replace('supported finding','finding for GSE41538');
+  return {ok:true,json:async()=>body};
+ };
+ await api.action(r.args,false,'fill',1);await r.tick();
+ const note=r.items.get(r.parent.notes[0]),before=note.getNote(),calls=r.requests;
+ const path=[...r.files.keys()].find(k=>k.includes('/responses/')),saved=r.files.get(path);
+ const row=async()=>(await api.auditLibrary()).rows[0];
+ r.Zotero.Items.get=id=>r.items.get(id);
+ r.Zotero.Items.getByLibraryAndKey=()=>note;
+ const token=(await row()).findings.find(f=>f.action)?.action;assert(token);
+ assert.equal(await api.fixGeo(token,()=>false),false);assert.equal(note.getNote(),before);
+ await assert.rejects(api.fixGeo(token,()=>{r.files.set('/cache/pdf',source+' modified');return true;}));
+ r.files.set('/cache/pdf',source);assert.equal(note.getNote(),before);
+ r.Zotero.Notes={_editorInstances:[{itemID:note.id}]};
+ await assert.rejects(api.fixGeo(token,()=>true));r.Zotero.Notes._editorInstances=[];
+ assert(await api.fixGeo(token,v=>v.right==='GSE41038'&&v.excerpt.includes('GSE41038')));
+ assert.equal(note.getNote(),before.replace('GSE41538','GSE41038'));
+ assert([...r.files.keys()].some(p=>p.includes('health-backups/')));
+ await assert.rejects(api.fixGeo(token,()=>true));
+ assert.equal((await api.queue()).tasks[0].provenance.unmatchedSeries.length,0);
+ const updated=await row();assert(updated.undo);assert(!updated.findings.some(f=>f.group==='geo'));
+ const after=note.html;note.html+='<p>personal</p>';
+ await assert.rejects(api.undoGeo(updated,updated.undo,()=>true));note.html=after;
+ assert(await api.undoGeo(updated,updated.undo,()=>true));assert.equal(note.html,before);
+ await assert.rejects(api.undoGeo(updated,updated.undo,()=>true));
+ assert.equal((await api.queue()).tasks[0].provenance.unmatchedSeries[0],'GSE41538');
+ assert.equal(r.files.get(path),saved);assert.equal(r.requests,calls);
+});
+test('index repair requires a matching pending file, user confirmation and no sync',async()=>{
+ const r=runtime();let indexed=0;
+ r.Zotero.Fulltext.getPages=async()=>({indexedPages:indexed,total:1});
+ r.Zotero.Fulltext.indexItems=async ids=>{assert.deepEqual(plain(ids),[2]);indexed++;};
+ await r.start();await r.configure();const api=r.args.api;
+ const row=(await api.auditLibrary()).rows[0],token=row.reindex[0].token;
+ assert.equal(indexed,0);assert.equal(await api.repairIndex([token],()=>false),false);
+ await assert.rejects(api.repairIndex([token,token],()=>true));
+ r.Zotero.Sync={Runner:{syncInProgress:true}};await assert.rejects(api.repairIndex([token],()=>true));
+ r.Zotero.Sync.Runner.syncInProgress=false;
+ assert.deepEqual(plain(await api.repairIndex([token],()=>true)),{ok:1,incomplete:0,skipped:0});
+ assert.equal(indexed,1);await assert.rejects(api.repairIndex([token],()=>true));
+ assert.equal(r.requests,0);assert.equal(r.saves,0);
+});
+test('MinerU empty, merged and protected caches stay distinct and never bind or import',async()=>{
+ const r=runtime(),f=installMinerUFixture(r);await r.start();await r.configure();
+ const findings=async()=>(await r.args.api.auditLibrary()).rows[0].findings;
+ const stat=r.context.IOUtils.stat;
+ r.context.IOUtils.stat=async p=>p==='/cache.zip'?{size:0}:stat(p);
+ assert((await findings()).some(a=>a.text.includes('缓存为空')));r.context.IOUtils.stat=stat;
+ f.entries['_llm_source.json']=f.entries['_llm_source.json'].replace('PAPER001','PAPER002');
+ r.Zotero.URI={getItemURI:()=> 'http://zotero.org/users/123/items/PAPER001'};
+ r.parent.getRelationsByPredicate=()=>['http://zotero.org/users/999/items/PAPER002'];
+ assert((await findings()).some(a=>a.group==='cache'));
+ r.parent.getRelationsByPredicate=()=>['http://zotero.org/users/123/items/PAPER002'];
+ assert((await findings()).some(a=>a.group==='merged'));
+ f.pdf.attachmentFilename='supplementary.pdf';
+ assert((await findings()).some(a=>a.group==='aux'));assert.equal(f.imports,0);
+ await assert.rejects(r.args.api.previewMinerU(r.args,'PDF00001','ZIP00001'));
 });

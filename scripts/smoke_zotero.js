@@ -63,7 +63,7 @@ async function testFlow(){
     r.recovered=await manager.recoverFile(c.id);
     expect(r.recovered&&calls===1,'restore local copy');
     dialog.close();
-    await api.configure({role:'executor',model:'fixture',baseURL:'http://localhost:9527/v1'},'');
+    await api.configure({role:'executor',model:'fixture',baseURL:'FIXTURE_ENDPOINT'},'');
     const el=id=>panel.document.getElementById(id);
     el('reloadBoard').click();await wait(650);
     const active=el('boardStages').querySelector('button[aria-pressed="true"]');
@@ -98,7 +98,7 @@ async function testFlow(){
       for(const a of choices)for(const b of choices)if(a!==b)expect(a.right<=b.left||a.left>=b.right||a.bottom<=b.top||a.top>=b.bottom,'effort overlap');
     }
     r.efforts=checked();el('reasoningSettings').open=false;
-    await api.configure({role:'executor',model:'fixture',baseURL:'http://localhost:9527/v1'},'');
+    await api.configure({role:'executor',model:'fixture',baseURL:'FIXTURE_ENDPOINT'},'');
     const pref='extensions.zotero.fullTextFlow.retrievalStrategy';
     Zotero.Prefs.set(pref,'zotero_only');
     expect(Zotero.Prefs.get(pref)==='zotero_only','offline acquisition policy');
@@ -137,6 +137,22 @@ async function testFlow(){
     const inspection=await api.auditLibrary();
     expect(inspection.checked>0&&inspection.eligible===0&&JSON.stringify((await api.queue()).tasks)===beforeAudit,'read-only audit');
     r.inspected=inspection.checked;
+    el('wholeScan').click();
+    for(let i=0;i<60&&el('wholeScan').disabled;i++)await wait(100);
+    expect(el('wholeFilters').querySelectorAll('button').length>=10,'health filters '+el('wholeSummary').textContent);
+    el('wholeFilters').querySelector('[data-group="all"]').click();
+    const search=el('wholeSearch');
+    search.value=sample.key;search.dispatchEvent(new panel.Event('input'));
+    expect(el('wholeRows').children.length===1&&el('wholeRows').querySelector('.boardTitle').textContent===sample.getField('title'),'health search');
+    search.value='';search.dispatchEvent(new panel.Event('input'));
+    expect(JSON.stringify((await api.queue()).tasks)===beforeAudit,'health UI mutated queue');
+    for(const width of [650,1000]){
+      panel.resizeTo(width,760);await wait(180);
+      const bounds=Array.from(el('wholeFilters').children,b=>b.getBoundingClientRect());
+      for(const a of bounds)for(const b of bounds)if(a!==b)expect(a.right<=b.left+1||a.left>=b.right-1||a.bottom<=b.top+1||a.top>=b.bottom-1,'health filter overlap');
+      expect(el('wholeReport').scrollWidth<=el('wholeReport').clientWidth+1,'health report overflow '+width);
+    }
+    r.healthCenter=true;
     const isolated=new Zotero.Item('note');
     isolated.parentID=sample.id;isolated.libraryID=sample.libraryID;
     isolated.setNote('<div><h3>[Literature Flow] L1 · Sample</h3><p>SUMMARY: Saved historical sentence.</p></div>');
@@ -172,6 +188,28 @@ async function testFlow(){
     const pending=(await api.queue()).tasks.find(t=>t.parent===target.key);
     expect(pending?.reason==='waiting-pdf'&&!pending.calls?.length,'navigation must not retry');
     r.problemNavigation=true;
+    const subject=new Zotero.Item('journalArticle');
+    subject.setField('title',sample.getField('title'));subject.setField('DOI','10.1234/example');await subject.saveTx();
+    const attachment=await Zotero.Attachments.importFromFile({file:dir+'/identifier.pdf',parentItemID:subject.id});
+    await Zotero.Fulltext.indexItems([attachment.id],{complete:true});
+    await api.action({selection:[subject.id],collections:[]},false,'fill',1);
+    const job=async()=>(await api.queue()).tasks.find(t=>t.parent===subject.key);
+    for(let i=0;i<60&&(await job())?.status!=='completed';i++)await wait(300);
+    expect((await job())?.status==='completed','fixture L1 '+(await job())?.reason);
+    const currentRow=async()=>(await api.auditLibrary()).rows.find(row=>row.id===subject.id);
+    const row=await currentRow(),offer=row.findings.find(f=>f.action);
+    expect(offer,'GEO evidence '+JSON.stringify(row.findings));
+    const note=await Zotero.Items.getAsync(subject.getNotes()[0]),original=note.getNote();
+    expect(await api.fixGeo(offer.action,v=>v.right==='GSE41038'&&v.wrong==='GSE41538'),'GEO correction');
+    await note.loadAllData(true);
+    expect(note.getNote()===original.replace('GSE41538','GSE41038'),'single GEO correction persisted');
+    expect(!(await job()).provenance.unmatchedSeries?.length,'GEO queue resolution');
+    const changed=await currentRow();
+    expect(changed.undo&&await api.undoGeo(changed,changed.undo,()=>true),'GEO undo');
+    await note.loadAllData(true);
+    expect(note.getNote()===original,'original GEO note restored');
+    expect((await job()).provenance.unmatchedSeries[0]==='GSE41538','GEO warning restored');
+    r.geoRoundTrip=true;
     panel.close();r.passed=true;
   }catch(e){r.error=String(e)+' '+String(e.stack).slice(0,450);}
   await IOUtils.writeUTF8(dir+'/check.json',JSON.stringify(r));
