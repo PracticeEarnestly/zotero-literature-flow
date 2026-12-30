@@ -601,3 +601,24 @@ test('correction rejects wrong PDF, stale, duplicate, external or auxiliary targ
   a.annotationIsExternal=false;copy.attachmentFilename='supplementary.pdf';
   assert.equal((await api.reviewSet(1)).targets.length,0);
 });
+test('paired correspondence is bounded by two independent DOI and author anchors',()=>{
+  const a='Previous References\n'+title+'\nTo the Editor:\nThe last\nThis article is open access '+doi;
+  const b='word.\nAuthor disclosures\nLin and Doe\nReferences\n1. First\n2. Second\nCopyright 2020\nReply to Lin and Doe\nFrom the Authors:\n10.5555/other';
+  const clip=(s,authors=['Lin','Doe'])=>C.letterSlice(s,title,doi,authors);
+  for(const sep of ['\n\n\n ','\n\n\n\f','\f']){
+    const v=clip(a+sep+b);
+    assert.equal(v.refs,2);
+    assert.match(v.text,/last word/);
+    assert.doesNotMatch(v.text,/Previous|Reply to|other|open access/);
+  }
+  const both=a+'\f'+b;
+  for(const t of [both+'\f',both.replace('2. Second','3. Second'),both.replace('10.5555/other',doi),both.replace('Reply to','Response to'),both.replace('Lin and Doe','Lin and Jones')])assert.equal(clip(t),null);
+  assert.equal(clip(both,['Doe']),null);
+});
+test('review prompts for manuscript pagination, missing supplements and glyph damage',()=>{
+  assert.equal(C.versionWarnings('Page 8 of 12 Supplementary Figure S1 NF- B').length,3);
+  assert.deepEqual(C.versionWarnings('Page 12 of 12'),[]);
+  assert.ok(C.glyphEvidence('(133)--D and NF- B','\\rightarrow \\beta \\kappa'));
+  assert.ok(!C.glyphEvidence('(133)--D and NF- B','\\rightarrow \\beta'));
+  assert.equal(C.readingRole({...doc('S','Version of Record'),filename:'article-sup-0001-suppinfo1.pdf'},title,doi).role,'补充材料');
+});

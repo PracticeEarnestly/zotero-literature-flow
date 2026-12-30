@@ -16,7 +16,7 @@ var LFCore = (() => {
     return {value:all.length ? Number(all[0]) : null, status:all.length ? 'valid' : 'unrated', source};
   }
   const target = r => r.status === 'conflict' ? 0 : r.value === 5 ? 3 : r.value >= 2 ? 2 : 1;
-  const supplementaryPDF=name=>/(?:^|[^a-z0-9])(?:supplement(?:ary|al)?|supporting[ _-]+(?:information|material)|appendix|online[ _-]+resource|suppl?\d*|mmc\d+|(?:mo)?esm\d+|supple|supinfo\d*|si[_-]\d{3}|supplementary[_-]?file\d*|reporting[ _-]summary|peer[ _-]review[ _-]file)(?:[^a-z0-9]|$)|补充(?:资料|材料|信息)|附录|supp[0-9]+\.pdf$/i.test(name||'');
+  const supplementaryPDF=name=>/(?:^|[^a-z0-9])(?:supplement(?:ary|al)?|supporting[ _-]+(?:information|material)|appendix|online[ _-]+resource|suppl?\d*|mmc\d+|(?:mo)?esm\d+|supple|supinfo\d*|suppinfo\d*|si[_-]\d{3}|supplementary[_-]?file\d*|reporting[ _-]summary|peer[ _-]review[ _-]file)(?:[^a-z0-9]|$)|补充(?:资料|材料|信息)|附录|supp[0-9]+\.pdf$/i.test(name||'');
   function auxiliary(c){
     let path=String(c.url||'').split(/[?#]/)[0];
     try{path=decodeURIComponent(path);}catch{return true;}
@@ -390,6 +390,45 @@ var LFCore = (() => {
       return s===y[i]||Math.min(l.size,r.size)>=25&&[...l].filter(w=>r.has(w)).length>=.83*Math.max(l.size,r.size);
     });
   }
+  // A two-page correspondence can share both pages with other articles.
+  // Work only from an existing complete index. Keep original character ranges
+  // so the user can inspect what was excluded and refuse a stale selection.
+  function letterSlice(text,title,doi,authors=[]){
+    if(!/^10\.\d{4,9}\/\S+$/i.test(doi)||!title||authors.length<2||!authors.slice(0,2).every(Boolean))return null;
+    const pages=text.split(/\n{3,}\f?|\f/);
+    if(pages.length!==2)return null;
+    const [a,b]=pages,fold=s=>s.normalize('NFKC').toLowerCase().replace(/[\s–—-]/g,'');
+    const lines=[...a.matchAll(/^(.+)\nTo the Editor:\s*$/gm)].filter(m=>fold(m[1])===fold(title));
+    const reply=[...b.matchAll(/^Reply to (.+)\nFrom the Authors:/gm)];
+    if(lines.length!==1||reply.length!==1)return null;
+    const start=lines[0].index,foot=a.indexOf('\nThis article is open access',start),end=reply[0].index;
+    const header=a.slice(start,foot),rest=b.slice(0,end),first=rest.indexOf('\nReferences\n');
+    const ids=s=>(s.match(/\b10\.\d{4,9}\/[-._;()/:a-z0-9]+/ig)||[]).map(i=>i.toLowerCase());
+    const own=ids(a.slice(foot)),next=ids(b.slice(end));
+    if(start<1||foot<=start||first<1||!a.slice(0,start).includes('References')||
+      !authors.slice(0,2).every(n=>fold(reply[0][1]).includes(fold(n))&&fold(rest.slice(0,first)).includes(fold(n)))||
+      own.length!==1||own[0]!==doi.toLowerCase()||next.length!==1||next[0]===own[0]||
+      !/^\s*[a-z]/.test(b)||!/\p{L}$/u.test(header.trim())||!/Author disclosures/i.test(rest))return null;
+    const refs=[...rest.slice(first).matchAll(/(?:^|\s)(\d{1,3})\. [A-Z]/g)].map(m=>Number(m[1]));
+    if(!refs.length||refs.some((n,i)=>n!==i+1)||!/\nCopyright [^\n]+\s*$/i.test(rest))return null;
+    const passage=header.trim()+' '+rest.trim();
+    if(/Reply to |From the Authors:|This article is open access/i.test(passage))return null;
+    return {text:passage,refs:refs.length,ranges:[[1,start,foot],[2,0,end]],next:next[0],
+      columns:['第 1 页右栏标题至页脚前','第 2 页左栏续文与署名','第 2 页右栏参考文献至回复前']};
+  }
+  function versionWarnings(text){
+    const warnings=[],printed=[...text.matchAll(/\bPage (\d+) of (\d+)\b/gi)];
+    const last=printed.at(-1);
+    if(last&&Number(last[1])<Number(last[2]))warnings.push('末次页标 '+last[1]+'/'+last[2]+'，需核对完整性');
+    if(/\bsupplement(?:ary|al)\s+(?:fig(?:ure)?|table)\s*S?\d/i.test(text.replace(/-\s*\n/g,'')))
+      warnings.push('引用补图或补表，请单独核对附件');
+    if(/\(133\)-\s*-D|NF-\s+B/i.test(text))warnings.push('疑似特殊字体失真，请对照原页及同源缓存');
+    return warnings;
+  }
+  function glyphEvidence(text,md){
+    return /\(133\)-\s*-D/i.test(text)&&/\\(?:long)?rightarrow\b/.test(md.slice(0,450))&&
+      /\\beta\b/.test(md.slice(0,450))&&/\\kappa\b/.test(md)&&/NF-\s+B/.test(text);
+  }
   function readingRole(c,title,doi,meta={}){
     const text=(c.text||'').slice(0,10000).split('\f',2).join('\f').normalize('NFKC').replace(/(10\.\d{4,9}\/)\s+/g,'$1');
     const head=text.trim().slice(0,1500),flat=head.replace(/\s+/g,' ');
@@ -407,6 +446,13 @@ var LFCore = (() => {
       .some(m=>m[1].toLowerCase()===id);
     if(highlight&&!own)return {role:'研究短评'};
     const pub=publication(c,title,doi,meta);
+    const front=text.split('\f')[0].replace(/\s+/g,' ');
+    if(pub.manuscript&&/differences between this version and the published version/i.test(front)&&(pub.direct||v.same||e.identity)&&pub.exact)
+      return {role:'机构库封面与稿件',main:true,draft:true,issue:false};
+    if(pub.direct&&/accepted for publication.{0,500}accepted article/i.test(front)&&!e.identity)
+      return {role:'录用稿，题名待核对'};
+    if(pub.direct&&/articles? in press\b/i.test(front)&&!e.identity)
+      return {role:'在印稿，题名待核对'};
     if(pub.tail&&!pub.manuscript&&!e.draft)return {role:'卷号、文章号与末两页 DOI 匹配',main:true,issue:true};
     if(!(e.identity||v.same||own))return {role:'题名或 DOI 待核对',glyphReview:pub.glyph};
     const draft=pub.manuscript||e.draft||/differences between this version and the version of record|author manuscript;|not the version of record/i.test(text.slice(0,3300).replace(/\s+/g,' '));
@@ -418,11 +464,11 @@ var LFCore = (() => {
     const docs=candidates.map(c=>({...c,...readingRole(c,title,doi,meta)}));
     const main=docs.filter(d=>d.main),valid=main.filter(d=>!d.draft);
     const hold={key:null,reason:'版本证据不足，保留原选择'};
-    if(!valid.length||docs.some(d=>!d.available))return hold;
+    if(docs.some(d=>!d.available))return hold;
     const signed=d=>publication(d,title,doi,meta);
     if(valid.length===1&&docs.length===2){
       const winner=valid[0],other=docs.find(d=>d!==winner),p=signed(winner),q=signed(other);
-      if(p.exact&&p.direct&&q.direct&&q.manuscript&&other.role==='题名或 DOI 待核对')
+      if(p.exact&&p.direct&&q.direct&&q.manuscript&&['题名或 DOI 待核对','录用稿，题名待核对'].includes(other.role))
         return {key:winner.key,reason:'首页题名、作者、DOI 一致，另一份为作者稿'};
     }
     if(valid.length===2&&valid.every(d=>signed(d).direct&&signed(d).exact)){
@@ -436,7 +482,7 @@ var LFCore = (() => {
         return {key:(host(a)?a:b).key,reason:'两份题名、作者、DOI 和逐页文字相符，优先期刊站点或 PMC 来源'};
     }
     const issue=valid.filter(d=>d.issue);
-    if(issue.length===1)return {key:issue[0].key,reason:'卷号和起止页与条目一致'};
+    if(issue.length===1)return {key:issue[0].key,reason:issue[0].role.includes('文章号')?issue[0].role:'卷号和起止页与条目一致'};
     if(main.length>1&&valid.length===1)return {key:valid[0].key,reason:'另一版本含稿件声明'};
     if(main.length===2&&valid.length===2){
       const [a,b]=valid.slice().sort((x,y)=>x.count-y.count);
@@ -449,6 +495,16 @@ var LFCore = (() => {
       if(marked.length===1)return {key:marked[0].key,reason:'同题同 DOI 同页数，优先有批注的版本'};
       const native=marked.filter(d=>d.native);
       if(native.length===1)return {key:native[0].key,reason:'同题同 DOI 同页数，优先原生批注所在版本'};
+    }
+    const glyph=docs.filter(d=>d.glyphReview);
+    if(docs.length===2&&glyph.length===2){
+      const [a,b]=glyph.slice().sort((l,r)=>l.count-r.count);
+      const clean=s=>s.split(/Downloaded from/i)[0].normalize('NFKC').replace(/[\sˇ]/g,'');
+      const left=a.text.split('\f'),right=b.text.split('\f');
+      if(a.native&&!b.native&&a.count+1===b.count&&left.length===a.count&&right.length===b.count&&
+        left.every((s,i)=>clean(s).length>80&&clean(s)===clean(right[i]))&&
+        /access the most updated version|access the most recent version|affinity sites/i.test(right.at(-1).replace(/\s+/g,' ')))
+        return {key:a.key,reason:'两份题名字形失真，核对服务尾页后优先原生批注所在版本',readOnly:true};
     }
     return hold;
   }
@@ -1116,6 +1172,6 @@ var LFCore = (() => {
       await this.save();
     }
   }
-  return {quoteRisks,embeddedSelection,readingPlan,readingRole,embeddedQuote,embeddedArchived,stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,linkPages,linkIdentity,linkCandidates,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
+  return {letterSlice,versionWarnings,glyphEvidence,quoteRisks,embeddedSelection,readingPlan,readingRole,embeddedQuote,embeddedArchived,stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,linkPages,linkIdentity,linkCandidates,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
 })();
 if (typeof module !== 'undefined') module.exports = LFCore;

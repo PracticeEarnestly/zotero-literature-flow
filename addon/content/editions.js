@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 // The reading heuristic is deliberately less strict than the trash policy.
 var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,bound,selected,
-  isFilePDF,uuid,hash,acquisitionModule,inspectMinerU,autoExclusion,comparePages}){
+  isFilePDF,uuid,hash,acquisitionModule,inspectMinerU,autoExclusion,comparePages,indexedText,glyphCache}){
   const state=engine.state, libraryID=Zotero.Libraries.userLibraryID, previews=new Map();
   const folder=PathUtils.join(dir,'pdf-editions'), keyOf=p=>scope(p.libraryID)+'/'+p.key;
   const tools=()=>acquisitionModule().editionTools();
@@ -410,6 +410,7 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
   }
   async function plan(parent,atts,automatic,stop=()=>false){
     guard(parent,automatic);
+    check(!state.readingCopies?.[keyOf(parent)]?.protect,'已单独保护阅读版本，不回收 PDF 或缓存');
     const pdfs=sorted(atts.filter(isFilePDF));
     check(pdfs.length>=2,'没有多份主文 PDF');
     tools().closed(pdfs.map(a=>a.id));
@@ -543,6 +544,42 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     if(!saved||bound(keyOf(parent))||!docs.every(d=>d.available&&d.sha256)||saved.signature!==setHash(parent,docs))return null;
     return docs.some(d=>d.key===saved.key)?saved.key:null;
   }
+  function readingAuthors(parent){
+    return (parent.getCreators?.()||[]).filter(v=>v.creatorTypeID===Zotero.CreatorTypes.getID('author'))
+      .slice(0,2).map(v=>v.lastName);
+  }
+  function savedPolicy(parent,docs){
+    const saved=state.readingCopies?.[keyOf(parent)];
+    if(!saved?.analysis||bound(keyOf(parent)))return null;
+    if(!preferred(parent,docs))throw Error('waiting-reading-review');
+    return saved;
+  }
+  async function openReading(id){
+    const parent=await lookup(id);guard(parent,false,true);
+    const {pdfs,files}=await snapshot(parent);
+    const docs=pdfs.map((a,i)=>({key:a.key,available:true,sha256:files[i].sha256,
+      name:a.getField('title')||'',filename:a.attachmentFilename,url:a.getField('url')}));
+    const key=preferred(parent,docs);
+    check(key,'阅读版本已变化，请重新核对');
+    await Zotero.getMainWindow().ZoteroPane.viewAttachment(pdfs.find(a=>a.key===key).id);
+  }
+  async function indexed(a){
+    if(!indexedText)return '';
+    try{return await indexedText(a);}catch{return '';}
+  }
+  async function compareGlyphs(parent,a,d){
+    if(!glyphCache)return;
+    for(const z of await lookup(parent.getAttachments())){
+      if(z.deleted||z.attachmentContentType!=='application/zip')continue;
+      try{
+        const md=await glyphCache(parent,a,z,d.count);
+        if(md&&C.glyphEvidence(d.text,md)){
+          d.cacheProof={key:z.key,heading:md.split('\n')[0].slice(0,320)};
+          return;
+        }
+      }catch{/* Unknown provenance is not evidence. */}
+    }
+  }
   async function snapshot(parent){
     const pdfs=sorted((await lookup(parent.getAttachments())).filter(isFilePDF));
     const notes=sorted(await lookup(parent.getNotes())).filter(n=>!n.deleted);
@@ -601,9 +638,9 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     const {pdfs,notes,files,signature}=await snapshot(parent);
     check(pdfs.length>=2,'没有多份主文 PDF');
     const title=parent.getField('title'),doi=parent.getField('DOI');
-    const authors=(parent.getCreators?.()||[]).filter(v=>v.creatorTypeID===Zotero.CreatorTypes.getID('author'))
-      .slice(0,2).map(v=>v.lastName);
+    const authors=readingAuthors(parent);
     const meta={volume:parent.getField('volume'),pages:parent.getField('pages'),authors};
+    const sections=new Map();
     const layouts=new Map(),docs=[],rows=[],existing=notes.map(n=>n.getNote());
     for(const [i,a] of pdfs.entries()){
       check(!stop(),'已停止');
@@ -618,9 +655,11 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
         d.count=data.pages.length;d.text=data.pages.map(p=>p.text).join('\f');
         Object.assign(d,C.readingRole(d,title,doi,meta));d.available=true;
         d.clean=data.clean;d.marks=data.marks.length;
+        d.warnings=C.versionWarnings(d.text);
+        if(d.glyphReview)await compareGlyphs(parent,a,d);
         if(pdfs.length===2&&d.main&&d.clean)layouts.set(key,data);
-        if(!d.main)continue;
-        for(const m of data.marks){
+        if(!d.main&&d.count!==2)continue;
+        for(const m of d.main?data.marks:[]){
           const [rgb,comment,author]=JSON.parse(m.body);
           const color=rgb&&Object.values(rgb).length===3?'#'+Object.values(rgb).map(n=>n.toString(16).padStart(2,'0')).join(''):'';
           const {quote,warnings}=C.embeddedSelection(m,data.pages[m.index].chars);
@@ -635,23 +674,42 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
             JSON.parse(n.annotationPosition).pageIndex===m.index))row.skip='原页已有相同原生摘录';
           rows.push(row);
         }
-      }catch(e){if(stop())throw e;d.available=false;d.main=false;d.role=reason(e);d.text='';}
+      }catch(e){
+        if(stop())throw e;
+        d.available=false;d.main=false;d.role=reason(e);d.text='';
+      }
+      // Untrusted forms are never passed to the annotation or disposal paths.
+      if(!d.available||d.count===2){
+        const raw=await indexed(a),slice=C.letterSlice(raw,title,doi,authors);
+        if(slice&&!C.auxiliary(d)&&!C.edition({...d,text:raw},title,doi).excluded){
+          sections.set(key,{...slice,indexHash:hash(raw),sliceHash:hash(slice.text)});
+          Object.assign(d,{section:true,main:false,available:false,count:2,role:'混排通信 · 仅核对索引，不处理原件'});
+          layouts.delete(key);
+        }
+      }
     }
     check(!stop(),'已停止');
-    const linked=!!bound(keyOf(parent)),prior=preferred(parent,docs);
-    const choice=linked?{key:null,reason:'沿用手动绑定'}:C.readingPlan(docs,title,doi,meta);
+    const linked=!!bound(keyOf(parent)),prior=preferred(parent,docs.map(d=>d.section?{...d,available:true}:d));
+    const section=sections.size===1?[...sections.keys()][0]:null;
+    const choice=linked?{key:null,reason:'沿用手动绑定'}:section&&docs.every(d=>d.key===section||d.available&&!d.main)?
+      {key:section,reason:'两页含相邻通信，须确认正文范围',readOnly:true}:C.readingPlan(docs,title,doi,meta);
     const available=new Set(docs.filter(d=>d.main&&d.available).map(d=>d.key));
     const usable=rows.filter(m=>!m.skip&&available.has(m.key));
     const copies=linked?[]:nativeCopies(docs,usable,layouts);
+    const saved=state.readingCopies?.[keyOf(parent)];
     const key=prior?null:choice.key;
+    const modes=key?(sections.has(key)?['hold','section']:choice.readOnly?['hold']:['hold','full']):[];
+    const sectionData=sections.get(key||prior);
     const targets=correctionTargets(notes,docs,rows,pdfs);
     const omitted=rows.filter(m=>available.has(m.key)&&m.type==='Highlight'&&!m.quote&&!m.comment&&m.skip!=='已有存档'&&!existing.some(n=>n.includes('LF-'+m.fingerprint)));
     const html=usable.length?'<h2>PDF 内嵌批注摘录 · '+C.escape(title)+'</h2><p>原文件保留。请点击页码核对原文及图形。</p>'+usable.map(block).join(''):'';
     check(html.length<500000,'存档笔记过大，已保留原件');
     const token=uuid();
     while(sets.size>=12)sets.delete(sets.keys().next().value);
-    sets.set(token,{id,targets,omitted,signature,html,key,copies,at:Date.now(),count:usable.length,hash:setHash(parent,docs)});
-    return {token,key,prior,targets:targets.map(t=>({...t})),reason:prior?"沿用已有阅读选择":choice.reason,linked,count:usable.length,rows:rows.map(({rects,...m})=>m),native:copies.map(c=>({key:c.key,page:c.index+1,text:c.text})),
+    sets.set(token,{id,targets,omitted,modes:[...modes],sectionData,signature,html,key,copies,at:Date.now(),count:usable.length,hash:setHash(parent,docs)});
+    return {token,key,prior,modes,analysis:prior?saved?.analysis||'full':null,
+      section:sectionData&&{text:sectionData.text,columns:sectionData.columns,refs:sectionData.refs,next:sectionData.next},
+      targets:targets.map(t=>({...t})),reason:prior?"沿用已有阅读选择":choice.reason,linked,count:usable.length,rows:rows.map(({rects,...m})=>m),native:copies.map(c=>({key:c.key,page:c.index+1,text:c.text})),
       docs:docs.map(({text,url,filename,name,...d})=>d)};
   }
   const changes=new Map();
@@ -780,6 +838,11 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     const parent=await lookup(p.id),k=keyOf(parent);
     const count=options.archive?p.count:0,key=options.prefer?p.key:null;
     const copies=options.native?p.copies:[];
+    const analysis=key?(options.analysis||'full'):null;
+    check(!key||p.modes.includes(analysis),'该版本仅允许核对后的阅读方式');
+    const section=analysis==='section'?p.sectionData:null;
+    check(!section||options.confirmSlice===true,'请先核对分栏正文');
+    const protect=!!key&&(analysis!=='full'||options.protect===true);
     check(!options.native||!options.archive&&!options.prefer&&copies.length,'请单独确认原生摘录');
     check(count||key||copies.length,'没有所选操作');
     return tools().lock(parent,async()=>{
@@ -788,12 +851,13 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
         guard(parent,false,true);check(!stop(),'已停止');
         tools().closed(s.files.map(f=>f.id));
         check(p.signature===s.signature&&(!key||!bound(k)),'预览后文件、笔记或批注已变化');
+        if(section)check(hash(await indexed(s.pdfs.find(a=>a.key===key)))===section.indexHash,'索引已变化，请重新预览');
         return s;
       };
       const {files}=await verifySet();
-      check(await confirm({key,count,native:copies.length})===true,'未确认，未修改文库');
+      check(await confirm({key,count,native:copies.length,analysis,protect})===true,'未确认，未修改文库');
       const r={schema:4,kind:'reading',id:uuid(),scope:scope(libraryID),at:Date.now(),status:'prepared',
-        parent:ref(parent),title:parent.getField('title'),files,key,count,copies:[],previous:state.readingCopies?.[k]||null};
+        parent:ref(parent),title:parent.getField('title'),files,key,count,analysis,protect,copies:[],previous:state.readingCopies?.[k]||null};
       await write(r);
       await Zotero.DB.executeTransaction(async()=>{
         await verifySet();
@@ -808,7 +872,12 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
       });
       if(key){
         const prefs=state.readingCopies||={};
-        prefs[k]={key,signature:p.hash,journal:r.id};await engine.save();
+        prefs[k]={key,signature:p.hash,journal:r.id,analysis,protect,
+          ...(section?{indexHash:section.indexHash,sliceHash:section.sliceHash}: {})};
+        try{await engine.save();}catch(e){
+          if(r.previous)prefs[k]=r.previous;else delete prefs[k];
+          throw e;
+        }
       }
       r.status='committed';await write(r);
       return {journal:r.id,key,count,native:copies.length,note:r.archive?.key||null};
@@ -976,7 +1045,7 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     });
   }
   async function commit(parent,{record:r,html},stop){
-    const valid=()=>{guard(parent,r.automatic);check(!stop(),'已停止');tools().closed(r.files.map(f=>f.id));};
+    const valid=()=>{guard(parent,r.automatic);check(!state.readingCopies?.[keyOf(parent)]?.protect,'已保护阅读版本');check(!stop(),'已停止');tools().closed(r.files.map(f=>f.id));};
     valid();
     Object.assign(r,{id:uuid(),at:Date.now(),status:'prepared'});
     await write(r);
@@ -1454,5 +1523,5 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     }
     await engine.save();
   }
-  return {previewCorrections,applyCorrections,preferred,reviewSet,applySet,scan,scanLinks,analyze,migrate,repairLinks,apply,history,undo,restoreCaches,setAuto,reconcile,tick};
+  return {savedPolicy,openReading,readingAuthors,previewCorrections,applyCorrections,preferred,reviewSet,applySet,scan,scanLinks,analyze,migrate,repairLinks,apply,history,undo,restoreCaches,setAuto,reconcile,tick};
 };

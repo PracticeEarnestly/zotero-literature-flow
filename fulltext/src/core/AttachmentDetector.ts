@@ -1,7 +1,8 @@
 export function isMainPDF(attachment:any):boolean {
   return !!attachment && !attachment.deleted && attachment.attachmentLinkMode!==(Zotero.Attachments?.LINK_MODE_LINKED_URL ?? 3)
     && (attachment.isPDFAttachment?.() || String(attachment.attachmentContentType||"").toLowerCase()==="application/pdf")
-    && !/(?:^|[^a-z0-9])(?:supplement(?:ary|al)?|supporting[ _-]+information|appendix|online[ _-]+resource)(?:[^a-z0-9]|$)/i.test(attachment.getField?.("title")||"");
+    && !/(?:^|[^a-z0-9])(?:suppl?\d*|suppinfo\d*|supinfo\d*|mmc\d+|(?:mo)?esm\d+|supplement(?:ary|al)?|supporting[ _-]+(?:information|material)|peer[ _-]+review[ _-]+file|online[ _-]+resource|appendix)(?:[^a-z0-9]|$)|补充(?:材料|资料|信息|图|文件)|附录|同行评审/i.test(
+      [attachment.attachmentFilename,attachment.getField?.("url"),attachment.getField?.("title")].join(" "));
 }
 export async function hasMainPDFRecord(item:any):Promise<boolean>{
   const ids=item.getAttachments?.()||[];

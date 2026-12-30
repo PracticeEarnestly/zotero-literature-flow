@@ -2,9 +2,9 @@
 
 [从旧版迁移](docs/MIGRATION.md) · [双机配置与提醒](docs/WORKFLOW_0120.md) · [重复 PDF 和批注](docs/PDF_SELECTION_AND_DUPLICATES.md)
 
-**0.24.1 正式版**　[下载安装包](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.24.1/zotero-literature-flow-0.24.1.xpi) · [SHA-256](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.24.1/zotero-literature-flow-0.24.1.xpi.sha256) · [发布说明](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/tag/v0.24.1)
+**0.25.1 正式版**　[下载安装包](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.25.1/zotero-literature-flow-0.25.1.xpi) · [SHA-256](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.25.1/zotero-literature-flow-0.25.1.xpi.sha256) · [发布说明](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/tag/v0.25.1)
 
-[主文选择与批注管理指南](docs/PDF_SELECTION_AND_DUPLICATES.md) · 执行端可对照卷页、文章编号、作者和 DOI 选择优先阅读版本。历史摘录支持逐条核对与撤销。遇到单位、特殊符号、截断数字或旋转表格提示时，请先打开原页核实。
+[主文选择与批注管理指南](docs/PDF_SELECTION_AND_DUPLICATES.md) · 执行端可分别设置优先阅读版本、AI 分析范围和文件保护。遇到相邻文章混排的两页通信，可先预览并核对正文边界。特殊字体导致符号失真时，可保留阅读版本并暂停分析。历史摘录支持逐条核对与撤销。
 
 Literature Flow 把 PDF、L1、L2、L3 放进同一任务中心。右键文献可检查工作流、恢复附件或找全文。Mac 阅读端可将请求交给 P520，全文获取和自动整理由执行端处理。聚联登录失效时可通过 Hermes 发送飞书提醒，手机验证后自动继续。
 

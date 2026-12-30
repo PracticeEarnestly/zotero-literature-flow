@@ -376,6 +376,32 @@ var LiteratureFlow = (() => {
     if(pdfPages&&pdfPages!==coverage.total)throw new Error('缓存页数与 PDF 页数不一致，请人工核对');
     return {text,total:coverage.total,pages:coverage.pages,missingCount:coverage.missingCount,missingPages:coverage.missingPages,pdfPages,pdfHash:await pdfDigest(pp),zipHash:await pdfDigest(zp),sourceFilename:typeof source.sourceFilename==='string'?source.sourceFilename.slice(0,200):'',parsedAt:typeof source.parsedAt==='string'?source.parsedAt.slice(0,80):'',pdfModified:ps.lastModified};
   }
+  async function indexedText(pdf){
+    const path=await pdf.getFilePathAsync(),source=await fulltextSource(pdf,path,await IOUtils.stat(path));
+    if(source.reason||source.stats.total!==2)return '';
+    return IOUtils.readUTF8(source.cache);
+  }
+  // Older ZIPs may have only the sync manifest. Never promote these to a
+  // trusted model input. Only display matching formula evidence for review.
+  async function glyphCache(parent,pdf,zip,count){
+    const path=await zip.getFilePathAsync();
+    if(!path||!zip.isStoredFileAttachment()||(await IOUtils.stat(path)).size>64*1024*1024)return '';
+    const f=Components.classes['@mozilla.org/file/local;1'].createInstance(Components.interfaces.nsIFile);
+    f.initWithPath(path);
+    const reader=Components.classes['@mozilla.org/libjar/zip-reader;1'].createInstance(Components.interfaces.nsIZipReader);
+    reader.open(f);
+    try{
+      const src=JSON.parse(readZipEntry(reader,'_llm_sync.json',65536));
+      if(src.kind!=='llm-for-zotero/mineru-cache'||src.version!==1||src.parentItemKey!==parent.key||
+        src.sourceAttachmentKey!==pdf.key||src.sourceAttachmentFilename!==pdf.attachmentFilename||
+        JSON.parse(readZipEntry(reader,'manifest.json',1048576)).totalPages!==count)return '';
+      if(reader.hasEntry('_llm_source.json')){
+        const meta=JSON.parse(readZipEntry(reader,'_llm_source.json',65536));
+        if(meta.attachmentKey!==pdf.key||meta.parentItemKey!==parent.key)return '';
+      }
+      return readZipEntry(reader,'full.md',10*1024*1024);
+    }finally{reader.close();}
+  }
   async function input(item,stage,contract,guard) {
     const parent=await Zotero.Items.getAsync(item.id),atts=await Zotero.Items.getAsync(parent.getAttachments());
     const binding=config.bindings[item.scope+'/'+item.key];
@@ -384,6 +410,8 @@ var LiteratureFlow = (() => {
     // Zotero, but do not let it compete with file-based attachments.
     const pdfs=binding ? allPdfs : allPdfs.filter(a=>a.attachmentLinkMode!==(Zotero.Attachments?.LINK_MODE_LINKED_URL ?? 3));
     const candidates=!binding && pdfs.length>1 ? await pdfCandidates(pdfs,!!guard) : [];
+    const policy=!binding&&editions.savedPolicy(parent,candidates);
+    if(policy?.analysis==='hold')throw Error('waiting-reading-only');
     const autoKey=candidates.length ? editions.preferred(parent,candidates)||C.choosePDF(candidates,parent.getField('title'),parent.getField('DOI'),
       {volume:parent.getField('volume'),pages:parent.getField('pages')}) : null;
     const pdf=binding ? pdfs.find(p=>p.key===binding.pdf) : pdfs.length===1 ? pdfs[0] : pdfs.find(p=>p.key===autoKey);
@@ -422,9 +450,15 @@ var LiteratureFlow = (() => {
     // task waiting. This closes the gap between attachment sync and L1 input.
     const source=await (guard?ensureFulltext:fulltextSource)(pdf,path,st);
     if(source.reason)throw new Error(source.reason);
-    const text=await IOUtils.readUTF8(source.cache);
+    let text=await IOUtils.readUTF8(source.cache);
+    if(policy?.analysis==='section'){
+      const slice=C.letterSlice(text,parent.getField('title'),parent.getField('DOI'),editions.readingAuthors(parent));
+      if(!slice||hash(text)!==policy.indexHash||hash(slice.text)!==policy.sliceHash||pdf.key!==policy.key)
+        throw Error('waiting-reading-review');
+      text=slice.text;
+    }
     if(ft?.permitted?.()&&ft.checkIndexed?.(parent,pdf,text,!!guard&&guard())==='review')throw Error('review-pdf-identity');
-    return {text,hash:hash(text+'|'+pdf.key+'|'+st.size+'|'+st.lastModified),mode:'PDF_TEXT',complete:!!text.trim(),pdfKey:pdf.key,pdfSelection:autoKey?'automatic':binding?'bound':'single',coverage:source.stats,imagesSent:0};
+    return {text,hash:hash(text+'|'+pdf.key+'|'+st.size+'|'+st.lastModified),mode:'PDF_TEXT',complete:!!text.trim(),pdfKey:pdf.key,pdfSelection:policy?.analysis==='section'?'section':autoKey?'automatic':binding?'bound':'single',coverage:source.stats,imagesSent:0};
   }
   function endpoint(base) {
     const url=Services.io.newURI(base.trim());
@@ -543,7 +577,7 @@ var LiteratureFlow = (() => {
     health=LFHealth({Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,bound:key=>!!config.bindings[key],
       selected,isFilePDF,uuid,hash,pdfDigest,acquisitionModule,fulltextAttempts});
     editions=LFEditions({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,bound:key=>!!config.bindings[key],
-      selected,isFilePDF,uuid,hash,acquisitionModule,inspectMinerU,autoExclusion,
+      selected,isFilePDF,uuid,hash,acquisitionModule,inspectMinerU,autoExclusion,indexedText,glyphCache,
       comparePages:(...args)=>{
         const win=Array.from(Services.wm.getEnumerator(null)).find(w=>!w.closed&&
           w.location.href==='chrome://zotero-literature-flow/content/panel.xhtml'&&typeof w.lfComparePages==='function');
@@ -924,6 +958,7 @@ var LiteratureFlow = (() => {
     async taskAction(ids,action,rows){const count=await engine.taskAction(ids,action,rows);for(const t of engine.state.tasks.filter(t=>ids.includes(t.id))){const item=await get(t.itemID);if(item?.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);}return count;},
     previewCorrections:(...args)=>editions.previewCorrections(...args),
     applyCorrections:(...args)=>editions.applyCorrections(...args),
+    openReading:id=>editions.openReading(id),
     reviewEditionSet:(...args)=>editions.reviewSet(...args),
     applyEditionSet:(...args)=>editions.applySet(...args),
     migrateEditionAnnotations:(...args)=>editions.migrate(...args),

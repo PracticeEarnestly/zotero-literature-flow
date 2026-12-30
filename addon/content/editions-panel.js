@@ -169,6 +169,27 @@
           const line=make('p');line.textContent=d.key+' · '+d.role+' · '+(d.count||'?')+' 页 · 原生 '+d.native+' · 内嵌 '+d.marks+(d.toc?' · 附件笔记或目录':'');
           body.append(line);
         }
+        if(p.prior){
+          const open=make('button');open.textContent='打开优先版本 '+p.prior;
+          open.onclick=()=>execute(()=>api.openReading(r.id));body.append(open);
+          const current=make('p');
+          current.textContent='当前分析范围 · '+({hold:'暂停，等候核对',section:'仅已确认的通信正文',full:'全文'}[p.analysis]||'待定');
+          body.append(current);
+        }
+        if(p.section){
+          const block=make('details'),label=make('summary'),preview=make('p');
+          label.textContent='分栏预览 · '+p.section.refs+' 条参考文献 · 已排除前篇及回复 '+p.section.next;
+          preview.style.whiteSpace='pre-wrap';preview.style.maxHeight='21em';preview.style.overflow='auto';
+          preview.textContent=p.section.columns.join(' → ')+'\n\n'+p.section.text;
+          block.append(label,preview);body.append(block);
+        }
+        for(const d of p.docs){
+          if(d.warnings?.length){const warn=make('p');warn.textContent=d.key+' · '+d.warnings.join(' · ');body.append(warn);}
+          if(d.cacheProof){
+            const line=make('p');line.textContent='同源 MinerU '+d.cacheProof.key+' 有箭头和希腊字母，请对照原页。缓存题名 '+d.cacheProof.heading;
+            body.append(line);
+          }
+        }
         const why=make('p');why.textContent=p.reason+(p.prior?' · 已选 '+p.prior:'');body.append(why);
         const detail=make('details'),head=make('summary');
         head.textContent='可存档 '+p.count+' 条，跳过 '+(p.rows.length-p.count)+' 条';detail.append(head);
@@ -202,7 +223,7 @@
           const b=make('button');b.textContent=label;body.append(b);
           b.onclick=()=>execute(async()=>{
             try{
-              await api.applyEditionSet(p.token,{prefer,archive,native},v=>confirm(
+              await api.applyEditionSet(p.token,{prefer,archive,native,protect:true},v=>confirm(
                 (v.native?'在 '+p.native[0].key+' 上另存 '+v.native+' 条可同步的原生批注。':'')+
                 (v.key?'本机优先阅读 '+v.key+'。':'')+(v.count?'新建可同步的摘录笔记，共 '+v.count+' 条。':'')+
                 '保留所有原件、原批注和缓存。确定继续？'),stopped);
@@ -211,9 +232,26 @@
           });
         }
         if(p.native.length)action(false,false,'另存原生批注（'+p.native.length+'）',true);
-        if(p.key)action(true,false,'优先阅读 '+p.key);
+        if(p.key){
+          const keep=make('input'),label=make('label');
+          keep.type='checkbox';keep.checked=true;
+          label.append(keep,' 保护本条目全部 PDF 和缓存，禁止整理回收');body.append(label);
+          for(const analysis of p.modes){
+            const b=make('button'),actionLabel={full:'全文分析',hold:'仅读，暂停分析',section:'仅分析已核对的通信'}[analysis];
+            b.textContent='优先阅读 '+p.key+' · '+actionLabel;
+            b.onclick=()=>execute(async()=>{
+              const confirmSlice=analysis==='section'&&confirm('已对照分栏预览，确认两页正文接续、署名和参考文献完整，排除相邻文章？');
+              if(analysis==='section'&&!confirmSlice)return;
+              await api.applyEditionSet(p.token,{prefer:true,analysis,confirmSlice,protect:keep.checked},v=>
+                confirm('本机优先阅读 '+v.key+'。'+actionLabel+'。'+(v.protect?'保护全部 PDF 和缓存。':'保留常规整理规则。')+'确定保存？'),stopped);
+              body.replaceChildren();summary('已设置阅读和分析范围。可在整理历史撤销。');
+            });
+            body.append(b);
+          }
+        }
+
         if(p.count)action(false,true,'保存摘录笔记');
-        if(p.key&&p.count)action(true,true,'同时保存选择和摘录');
+        if(p.key&&p.count&&p.modes.includes('full'))action(true,true,'同时保存全文选择和摘录');
         summary('请展开摘录核对。页面链接指向原文件，不迁移或删除原批注。');
       });
     }

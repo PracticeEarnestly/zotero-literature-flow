@@ -225,3 +225,18 @@ test("DOI landing page can return a PDF or an HTML document with a PDF link",asy
     assert.equal(f.files.get("/temp"),"PDF-content");
   }
 });
+
+test("a supplement identified only by filename, URL or Chinese title keeps its annotations",async()=>{
+  const env=setup();
+  const list=[
+    {attachmentFilename:"article-sup-0001-suppinfo1.pdf"},
+    {getField:(field:string)=>field==="url"?"https://example.invalid/download?file=mmc1.pdf":"PDF"},
+    {getField:(field:string)=>field==="title"?"补充材料 · 图 1–2":""}
+  ].map((meta,i)=>env.add("/aux-"+i+".pdf","supplement "+i,{...meta,annotations:["original"]}));
+  const result=await env.run();
+  assert.notEqual(result.reused,true);
+  assert.equal(env.stats.imports,1);
+  assert.equal(env.attachments.size,4);
+  assert.deepEqual(env.stats.erased,[]);
+  for(const doc of list)assert.deepEqual(doc.annotations,["original"]);
+});
