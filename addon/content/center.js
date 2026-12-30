@@ -50,8 +50,11 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
         canRevalidate:!!t.response&&(t.status==='failed'&&/^output-/.test(t.reason)||t.status==='waiting'&&t.reason==='review-source-changed'),
         decision:t.status==='waiting'&&decision(t.reason),nextAt:t.nextAt,mineru:live?files.get('cache/'+item.id):null,archived:!!t.archived,reason:t.reason,pdfRetryAt:t.pdfRetryAt,fetchProblem:t.fetchProblem,hold:!!t.holdForPDF&&s.resumePDF===false,attempts:t.attempts,
         checkUnits:!!t.provenance?.changedUnits?.length||undefined,
+        checkCitation:!!t.provenance?.possibleCitations?.length||undefined,
         checkSeries:!!t.provenance?.unmatchedSeries?.length||undefined,
         history:t.history||[],calls:(t.calls||[]).map(c=>({at:c.at,result:c.result,ms:c.ms,
+          stream:c.stream?.requested?{requested:true,done:c.stream.done===true,format:c.stream.format==='json'?'json':undefined,
+            frames:Number.isSafeInteger(c.stream.frames)?c.stream.frames:undefined}:undefined,
           effort:['low','medium','xhigh'].includes(c.effort)?c.effort:undefined,
           tokens:Number.isSafeInteger(c.tokens)&&c.tokens>=0?c.tokens:undefined,patch:c.reason==='section-patch'||undefined}))});
     }

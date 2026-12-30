@@ -665,6 +665,12 @@ var LFCore = (() => {
   }
   function parseTagJSON(raw) {
     try { return JSON.parse(raw); } catch {}
+    // One literal suffix after a string array, outside any quoted JSON value.
+    // Never interpret expressions. Mixed repairs and malformed arrays fail closed.
+    const suffix=/^([ \t]*"[a-z]+"[ \t]*:[ \t]*\[[^\r\n]*\])\.tag\(\)([ \t]*,?[ \t]*\r?)$/gm;
+    if(raw.split('.tag()').length===2 && [...raw.matchAll(suffix)].length===1){
+      try{return JSON.parse(raw.replace(suffix,'$1$2'));}catch{}
+    }
     // Only repair the observed whole-line malformed key and only when the
     // resulting object parses cleanly without a competing tissue field.
     if([...raw.matchAll(/^(\s*)_tissue"(\s*:)/gm)].length===1 && !/^\s*"tissue"\s*:/m.test(raw)) {
@@ -928,7 +934,8 @@ var LFCore = (() => {
   const retryReview=t=>t.status==='waiting'&&['review-source-changed','review-interrupted-request','review-saved-response-missing'].includes(t.reason);
   // The local OpenAI-compatible gateway sends one JSON object per SSE event.
   // Only expose the final answer. Never commit a prefix or a reasoning delta.
-  function chatStream(raw){
+  function chatStream(raw,report={}){
+    report.frames=0;report.contentFrames=0;report.done=false;
     let model,usage,id,finish,done=false;
     const parts=[];
     const check=ok=>{if(!ok)throw Error('output-invalid-stream');};
@@ -940,6 +947,7 @@ var LFCore = (() => {
       let frame;
       try{frame=JSON.parse(value);}catch{throw Error('output-invalid-stream');}
       check(!frame?.error&&Array.isArray(frame?.choices)&&frame.choices.length<=1);
+      report.frames++;
       if(frame.id){check(!id||id===frame.id);id=frame.id;}
       if(frame.model){check(!model||model===frame.model);model=frame.model;}
       if(frame.usage)usage=frame.usage;
@@ -947,10 +955,11 @@ var LFCore = (() => {
       if(!frame.choices.length){check(!!frame.usage);continue;}
       check(!finish&&c?.index===0&&!c.delta?.tool_calls&&!c.delta?.function_call);
       const text=c.delta?.content;
-      if(text!=null){check(typeof text==='string');parts.push(text);}
+      if(text!=null){check(typeof text==='string');if(text)report.contentFrames++;parts.push(text);}
       if(c.finish_reason!=null){check(typeof c.finish_reason==='string');finish=c.finish_reason;}
     }
     if(!done||!finish)throw Error('network-stream-interrupted');
+    report.done=true;
     return {model,usage,choices:[{message:{content:parts.join('')},finish_reason:finish}]};
   }
   const transient=code=>/^(network-[a-z-]+|http-(408|429|5\d\d))$/.test(code);
@@ -970,11 +979,26 @@ var LFCore = (() => {
   }
   // Compare literal series IDs only. Neither missing text nor an OCR
   // mismatch is proof of an error, so do not silently substitute any ID.
+  function seriesReview(source,answer){
+    const missing=[],citations=[];
+    if(source&&answer){
+      // Preserve true Unicode superscript boundaries before compatibility folding.
+      const ids=s=>new Set(Array.from(s.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]+/gu,' ').normalize('NFKC')
+        .matchAll(/(?<![A-Za-z0-9])GSE\s*([0-9]{1,10})(?![A-Za-z0-9])/gi),m=>'GSE'+m[1]));
+      const known=ids(source);
+      for(const id of ids(answer)){
+        if(known.has(id))continue;
+        // A flattened reference number cannot be inferred reliably. Keep a
+        // distinct review hint, never replace the identifier in the note.
+        const fused=id.length>=8&&[...known].some(k=>k.startsWith(id)&&/^[1-9]\d{0,2}$/.test(k.slice(id.length)));
+        (fused?citations:missing).push(id);
+      }
+    }
+    return {missing:missing.slice(0,10),citations:citations.slice(0,10)};
+  }
   function unmatchedSeries(source,answer){
-    if(!source||!answer)return [];
-    const ids=s=>new Set(Array.from(s.normalize('NFKC').matchAll(/(?<![A-Za-z0-9])GSE\s*([0-9]{1,9})(?![A-Za-z0-9])/gi),m=>'GSE'+m[1]));
-    const known=ids(source);
-    return [...ids(answer)].filter(id=>!known.has(id)).slice(0,10);
+    const {missing,citations}=seriesReview(source,answer);
+    return missing.concat(citations).slice(0,10);
   }
   // A different prefix with the same numeric literal deserves review.
   // Avoid assuming a conversion or choosing which unit is correct.
@@ -1251,7 +1275,7 @@ var LFCore = (() => {
     async step() {
       if (this.busy || !this.canRun()) return false;
       this.busy=true;
-      let t, generation;
+      let t, generation,emptyReply=false;
       try {
         const parked=new Set(this.state.tasks.filter(t=>t.status==='waiting'&&decision(t.reason))
           .map(t=>t.scope+'/'+t.parent+'/'+t.stage));
@@ -1298,7 +1322,7 @@ var LFCore = (() => {
           if(!this.valid(t,item,generation))return true;
           let response;
           try{
-            response=await this.p.request(item,t.stage,input,this.pack,undefined,longFailure,attempt.effort);
+            response=await this.p.request(item,t.stage,input,this.pack,undefined,longFailure,attempt.effort,attempt);
             attempt.tokens=totalTokens(response?.usage);
             if(generation===t.generation)this.state.service={failures:0,until:0};
             attempt.result='received';
@@ -1320,6 +1344,7 @@ var LFCore = (() => {
         }
         if(envelope.task&&envelope.task!==t.id||envelope.stage&&envelope.stage!==t.stage||!Array.isArray(envelope.dependencies)||envelope.dependencies.length!==dependencies.length)throw Error('review-response-generation');
         if(envelope.generation!==generation || envelope.contract!==this.pack.id) throw new Error('review-response-generation');
+        emptyReply=envelope.response?.finish==='stop'&&!cleanResponseText(envelope.response);
         const output=await this.validateSaved(t,envelope);
         await this.serial(async()=>{
           item=await this.p.get(t.itemID);
@@ -1332,9 +1357,9 @@ var LFCore = (() => {
           if(!comparableInput(currentInput,envelope.input)) throw new Error('review-source-changed');
           t.status='ready_to_commit';await this.save();
           const record={stage:t.stage,revision:t.revision,task:t.id,parent:t.parent,scope:t.scope,prompt:this.pack.id,source:envelope.input.mode,created:new Date(this.p.now()).toISOString(),previous:t.previous};
-          const unmatched=unmatchedSeries(envelope.input.text,output.text);
+          const {missing:unmatched,citations}=seriesReview(envelope.input.text,output.text);
           const units=changedUnits(envelope.input.text,output.text);
-          t.provenance={changedUnits:units.length?units:undefined,unmatchedSeries:unmatched.length?unmatched:undefined,effort:envelope.effort,model:String(envelope.model||envelope.response?.model||'').slice(0,150),
+          t.provenance={possibleCitations:citations.length?citations:undefined,changedUnits:units.length?units:undefined,unmatchedSeries:unmatched.length?unmatched:undefined,effort:envelope.effort,model:String(envelope.model||envelope.response?.model||'').slice(0,150),
             prompt:envelope.contract,at:envelope.generatedAt||t.calls?.find(c=>c.generation===generation)?.at,pdf:envelope.input.pdfKey,mode:envelope.input.mode,
             attachment:envelope.input.attachmentKey,selection:envelope.input.pdfSelection,characters:envelope.input.text?.length,
             patch:!!envelope.patch};
@@ -1351,6 +1376,13 @@ var LFCore = (() => {
         if(!t)throw e;
         if(t.generation!==generation || ['cancelled','completed'].includes(t.status) || !this.canRun()) return true;
         const reason=e.code || e.message || 'internal-error';
+        // Only normal local inference may retry a confirmed empty final answer.
+        // Never retry a cache-only check or a response with mixed reasoning and text.
+        if(reason==='output-empty-or-reasoning'&&emptyReply&&!t.cachedOnly&&t.response&&!t.emptyRetries&&t.calls?.at(-1)?.effort){
+          t.emptyRetries=1;t.generation++;t.attempts=0;t.status='queued';
+          t.reason='retry-empty-response';t.nextAt=0;delete t.response;
+          await this.save();return true;
+        }
         // Preserve the rejected response under its generation and retry once.
         // Saved-response inspection is read-only and must never call the model.
         if(reason==='output-wrong-stage' && !t.cachedOnly && t.response && !t.wrongStageRetries) {
@@ -1360,7 +1392,7 @@ var LFCore = (() => {
         }
         // Only controlled reason codes are persisted; never server bodies or credentials.
         t.reason=/^(waiting|review|output|network|http)-[a-zA-Z0-9-]+/.exec(reason)?.[0] || 'internal-error';
-        if(t.backfill&&/^(?:waiting-|review-)/.test(t.reason)&&t.reason!=='waiting-prerequisite'&&t.reason!=='review-interrupted-request')t.reason='review-history-changed';
+        if(t.backfill&&/^(?:waiting-|review-)/.test(t.reason)&&!['waiting-prerequisite','waiting-history-sync','review-interrupted-request'].includes(t.reason))t.reason='review-history-changed';
         if(t.mode==='automatic' && /^waiting-(pdf|local-pdf)$/.test(t.reason)) t.holdForPDF=true;
         const retry=transient(t.reason);
         t.status=/^(waiting|review)-/.test(t.reason) || retry && t.attempts<3 ? 'waiting' : 'failed';
@@ -1409,6 +1441,6 @@ var LFCore = (() => {
       await this.save();
     }
   }
-  return {changedUnits,unmatchedSeries,cleanEfforts,nextEffort,totalTokens,chatStream,transient,sameHeading,structuredButler,decision,patchable,fillSections,repeatedStage,auxiliaryHead,letterSlice,versionWarnings,glyphEvidence,quoteRisks,embeddedSelection,readingPlan,readingRole,embeddedQuote,embeddedArchived,stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,linkPages,linkIdentity,linkCandidates,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
+  return {seriesReview,changedUnits,unmatchedSeries,cleanEfforts,nextEffort,totalTokens,chatStream,transient,sameHeading,structuredButler,decision,patchable,fillSections,repeatedStage,auxiliaryHead,letterSlice,versionWarnings,glyphEvidence,quoteRisks,embeddedSelection,readingPlan,readingRole,embeddedQuote,embeddedArchived,stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,linkPages,linkIdentity,linkCandidates,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
 })();
 if (typeof module !== 'undefined') module.exports = LFCore;

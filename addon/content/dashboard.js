@@ -17,7 +17,7 @@
     a==='cancel'?!ended(r)&&r.state!=='review'&&(r.stage!=='PDF'||r.state!=='failed'):
     a==='revalidate'?r.available&&r.canRevalidate:a==='refresh'&&!r.decision&&r.available&&r.state==='waiting'&&/^(waiting-|review-pdf-repair-)/.test(r.reason));
   const label=r=>r.reason==='waiting-reading-only'?'仅读':r.decision?'需确认':r.state==='waiting_auth'?'等待登录':states[r.state]||r.state;
-  const review=r=>[r.checkSeries?'GEO 编号未在输入中找到':'',r.checkUnits?'浓度单位与输入不一致':''].filter(Boolean).join('、');
+  const review=r=>[r.checkCitation?'GEO 编号可能与参考文献序号连写':'',r.checkSeries?'GEO 编号未在输入中找到':'',r.checkUnits?'浓度单位与输入不一致':''].filter(Boolean).join('、');
   const reason=r=>review(r)?review(r)+'，请核对':r.pdfRetryAt&&r.state==='waiting'?(reasonLabels[r.reason]||'PDF 下载暂缓')+' 下次检查不早于 '+time(r.pdfRetryAt):r.hold?'已关闭自动继续，可手动复查':r.fetchProblem?'自动获取未确认，请检查全文记录':({'native-missing':'Zotero 未找到全文','jlss-failed':'聚联获取失败，详见全文记录','pdf-download':'下载异常，请核对附件'})[r.reason]||reasonLabels[r.reason]||states[r.reason]||r.reason||'';
   const time=at=>at?new Date(at).toLocaleString('zh-CN',{hour12:false}):'暂无记录';
   const pageSize=50;
@@ -62,7 +62,10 @@
     }
   }
   function usage(c){
-    return [c.effort||'强度未记录',c.ms!=null?Math.round(c.ms/1000)+' 秒':'',
+    const stream=c.stream;
+    const transport=stream?.requested?(stream.done?'流式完成 · '+stream.frames+' 个事件':
+      stream.format==='json'?'请求流式，返回 JSON':c.result?'流式未完成':'已请求流式'):'';
+    return [c.effort||'强度未记录',transport,c.ms!=null?Math.round(c.ms/1000)+' 秒':'',
       c.tokens!=null?c.tokens.toLocaleString()+' Token':c.result?'Token 未报告':''].filter(Boolean).join(' · ');
   }
   function history(p){

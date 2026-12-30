@@ -2,7 +2,7 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Literature Flow</title><meta charset="utf-8"/><link rel="stylesheet" href="panel.css"/></head>
 <body>
-<header><h1>Literature Flow <span class="eyebrow">0.27.4</span></h1>
+<header><h1>Literature Flow <span class="eyebrow">0.27.5</span></h1>
 <nav aria-label="工作流导航"><button id="jumpCenter">任务中心</button><button id="jumpFiles">全文与 PDF</button><button id="jumpAuto">自动处理</button><button id="jumpItems">所选文献</button></nav></header>
 <main>
 <section id="diagnosis" hidden="hidden"><h2>工作流诊断</h2><div id="diagnosticRows"></div>
@@ -80,6 +80,7 @@
 <div class="queue-heading"><div><h2>工作流检查</h2><p id="auditHint" class="hint" role="status"></p></div><div class="buttons"><button id="checkGaps">近期遗漏</button><button id="wholeScan">全库只读巡检</button></div></div>
 <p id="historyProgress" class="hint" role="status"></p>
 <div class="buttons"><button id="stopHistory" hidden="hidden">停止后续批次</button>
+<button id="recoverHeld" hidden="hidden">复核暂留并继续</button>
 <button id="resumeHistory" hidden="hidden">继续原批次</button>
 <button id="retryHistory" hidden="hidden">重试失败篇并继续</button></div>
 <div id="wholeReport" hidden="hidden"><p id="wholeSummary" role="status"></p><div class="buttons" id="wholeFilters"></div><div id="wholeRows" class="problem-list"></div>

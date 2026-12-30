@@ -2,9 +2,11 @@
 
 [全库巡检与任务恢复](docs/WORKFLOW_0270.md) · [从旧版迁移](docs/MIGRATION.md) · [双机配置与提醒](docs/WORKFLOW_0120.md) · [重复 PDF 和批注](docs/PDF_SELECTION_AND_DUPLICATES.md)
 
-**0.27.4 正式版**　[下载安装包](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.27.4/zotero-literature-flow-0.27.4.xpi) · [SHA-256](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.27.4/zotero-literature-flow-0.27.4.xpi.sha256) · [发布说明](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/tag/v0.27.4)
+**0.27.5 正式版**　[下载安装包](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.27.5/zotero-literature-flow-0.27.5.xpi) · [SHA-256](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.27.5/zotero-literature-flow-0.27.5.xpi.sha256) · [发布说明](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/tag/v0.27.5)
 
-**0.27.4 新增分级推理。** 在执行端的「自动处理 → 推理强度 · 本机 Qwen」中可分别设置 L1、L2、L3 和章节补全。默认 L1、L2 和章节补全使用 `medium`，L3 使用 `xhigh`。任务中心可查看每次请求的档位、耗时和 Token 用量，并提示需要核对的 GEO 编号和浓度单位。详见[分级推理与批次恢复](docs/WORKFLOW_0270.md)。
+**0.27.5 支持复核暂留任务。** 历史批次停止或结束后，可在「工作流检查」中选择「复核暂留并继续」。插件会先核对并复用已保存的结果，再处理空答复和剩余文献。本机 Qwen 返回空正文时，最多自动重试一次。任务中心的「历史」会显示长文请求是否完整接收了流式响应。
+
+**分级推理。** 在执行端的「自动处理 → 推理强度 · 本机 Qwen」中可分别设置 L1、L2、L3 和章节补全。默认 L1、L2 和章节补全使用 `medium`，L3 使用 `xhigh`。任务中心可查看每次请求的档位、耗时和 Token 用量，并提示需要核对的 GEO 编号和浓度单位。详见[分级推理与批次恢复](docs/WORKFLOW_0270.md)。
 
 在「工作流检查」中可先做全库只读巡检，再选择恢复已存结果或分批补齐高评分文献的缺项。历史补齐会新建独立阶段笔记，保留已有笔记、附件和批注。
 

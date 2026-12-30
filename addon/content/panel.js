@@ -10,7 +10,10 @@ const reasonLabels={'waiting-reading-only':'已选择仅读版本，AI 分析暂
 reasonLabels['output-wrong-stage']='模型返回了第一轮分析，未生成 L3 最终结果；可检查已存结果或重新请求。';
 reasonLabels['retry-wrong-stage']='模型返回了第一轮分析，正在自动安排一次重试。';
 Object.assign(reasonLabels,{
-  'review-history-changed':'历史补齐已停止。原笔记、主文或评分发生变化，请重新核对。',
+  'review-history-changed':'历史补齐条件未通过，请核对原笔记、主文和评分。',
+  'waiting-history-sync':'等待同步完成，随后自动复核',
+  'retry-empty-response':'未收到正文，保留原响应并重试一次',
+  'output-empty-or-reasoning':'未收到可用的最终正文',
   'output-repeated-stage':'与前级正文高度重复，未写入笔记',
   'review-auxiliary':'疑似补充材料，已阻止分析，请核对附件角色',
   'waiting-source-update':'正在复查已确认的来源',
@@ -207,6 +210,13 @@ $('historyPlan').onclick=async()=>{
     if(report===fullReport&&await api.startHistory(preview.token,preview.items.map(x=>x.key),v=>confirm(
       '依次补齐 '+v.count+' 篇，最多 '+v.stages+' 个阶段。将调用模型并新建独立笔记，保留原笔记和附件。\n'+titles.join('\n'))))await refreshQueue();
   }catch(e){message(e.message);}finally{$('historyPlan').disabled=false;}
+};
+$('recoverHeld').onclick=async()=>{
+  const job=queueState?.historicalBatch;
+  try{
+    if(job&&await api.recoverHeld(job.id,v=>confirm('复用 '+v.saved+' 份已存结果，重新请求 '+v.empty+
+      ' 份空答复。逐篇补齐后续阶段并继续剩余 '+v.remaining+' 篇，可能调用模型。未通过核对的项目继续暂留。\n'+v.items.join('、'))))await refreshQueue();
+  }catch(e){message(e.message);}
 };
 for(const id of ['resumeHistory','retryHistory'])$(id).onclick=async()=>{
   const job=queueState?.historicalBatch;
@@ -463,12 +473,15 @@ function renderQueue(){
       if(t.status==='waiting'&&t.nextAt&&/^(network-|http-)/.test(t.reason))node(info,'div','下次尝试不早于 '+new Date(Math.max(t.nextAt,queueState.service?.until||0)).toLocaleString(),'hint');
       if(t.provenance){
         const v=t.provenance;
+        if(v.possibleCitations?.length)node(info,'div','可能与参考文献序号连写，请核对 · '+v.possibleCitations.join('、'),'hint');
         if(v.changedUnits?.length)node(info,'div','请核对浓度单位 · '+v.changedUnits.join('、'),'hint');
         if(v.unmatchedSeries?.length)node(info,'div','请核对原文，以下编号未在输入中找到 · '+v.unmatchedSeries.join('、'),'hint');
         node(info,'div',[v.model,v.prompt,v.mode,v.pdf,v.attachment,v.characters+' 字符',v.at&&new Date(v.at).toLocaleString(),v.patch?'局部补全':''].filter(Boolean).join(' · '),'hint');
       }
       for(const call of t.calls||[]){
         const text=[new Date(call.at).toLocaleString(),reasonLabels[call.reason]||call.reason,call.effort||'强度未记录',reasonLabels[call.result]||call.result||'未结束',call.ms==null?'':(call.ms/1000).toFixed(1)+' 秒',call.tokens==null?'Token 未报告':call.tokens+' Token'];
+        if(call.stream?.requested)text.push(call.stream.done?'流式完成 · '+call.stream.frames+' 个事件 · '+call.stream.contentFrames+' 个正文片段':
+          call.stream.format==='json'?'请求流式，返回 JSON':call.result?'流式未完成':'已请求流式');
         node(info,'div',text.filter(Boolean).join(' · '),'hint');
       }
       const actions=node(line,'div',undefined,'task-actions');
@@ -567,6 +580,7 @@ async function refreshQueue(){
     $('historyProgress').textContent=job?'历史补齐 · '+job.status+' · 完成 '+job.done+' / '+job.total+' 篇 · 暂留 '+job.held+' 篇'+(job.current?' · '+job.current.split('/').pop():''):'';
     if(job?.held)$('historyProgress').textContent+=' · 最近暂留原因 '+(reasonLabels[job.why]||job.why);
     $('stopHistory').hidden=job?.status!=='分批处理中';
+    $('recoverHeld').hidden=!job?.canRecover;
     $('resumeHistory').hidden=!job?.canResume;
     $('retryHistory').hidden=!job?.retry;
     const ft=queueState.fulltext;

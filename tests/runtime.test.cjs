@@ -796,6 +796,7 @@ test('long retry uses local low effort only and writes the validated answer once
  await api.resumeHistory(id,true,()=>true);await r.tick();
  assert.equal(calls.length,1);assert.equal(calls[0].reasoning_effort,'low');assert.equal(calls[0].stream,true);
  const t=JSON.parse(r.files.get(file)).tasks[0];assert.equal(t.status,'completed');assert.equal(t.calls.at(-1).tokens,734);
+ assert.deepEqual(t.calls.at(-1).stream,{requested:true,format:'sse',frames:5,contentFrames:2,done:true});
  assert.equal(r.commits,1);assert(!r.files.get(t.response).includes('hidden text'));
 });
 test('a saved response prevents a fresh service retry on batch resume',async()=>{
@@ -848,4 +849,66 @@ test('saving effort preferences does not abort or relabel an active call, next r
  assert.deepEqual(sent,['medium','low']);assert.equal(r.requests,2);
  const sim=runtime();sim.Zotero.Prefs.get=()=>r.Zotero.Prefs.get();
  await sim.start();assert.deepEqual(plain((await sim.args.api.settings()).config.efforts),levels);
+});
+
+test('if sync starts during generation, keep the answer, then recheck before writing',async()=>{
+ const r=await historyFixture(),api=r.args.api,p=await api.previewHistory([1]);
+ await api.startHistory(p.token,[p.items[0].key],()=>true);
+ const fetch=r.context.fetch;r.Zotero.Sync={Runner:{syncInProgress:false}};
+ r.context.fetch=async(...args)=>{r.Zotero.Sync.Runner.syncInProgress=true;return fetch(...args);};
+ await r.tick();
+ const t=(await api.queue()).tasks.at(-1);assert.equal(t.reason,'waiting-history-sync');assert.equal(r.commits,0);
+ r.Zotero.Sync.Runner.syncInProgress=false;await api.taskAction([t.id],'refresh');await r.tick();
+ assert.equal(r.requests,1);assert.equal(r.commits,1);
+});
+async function heldFixture(empty=false){
+ const r=await historyFixture(),api=r.args.api,p=await api.previewHistory([1]);
+ await api.startHistory(p.token,[p.items[0].key],()=>true);
+ if(empty)r.context.fetch=async()=>({ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content:''}}]})});
+ await r.tick();
+ const file='/profile/literature-flow-v1/state.json',s=JSON.parse(r.files.get(file)),j=s.historyJob,t=s.tasks[0];
+ t.reason=empty?'output-empty-or-reasoning':'review-history-changed';t.status=empty?'failed':'waiting';delete t.noteKey;delete t.backfill.savedHash;
+ Object.assign(j,{stopped:true,index:1,held:[{key:j.rows[0].key,why:t.reason}],current:null});
+ const x=runtime();x.parent.getField=r.parent.getField;for(const [k,v] of r.files)x.files.set(k,v);
+ x.files.set(file,JSON.stringify(s));await x.start();await x.configure();
+ return {r:x,api:x.args.api,id:j.id,file,t};
+}
+test('held cached answer reuses original response with no new call and completes remaining stage',async()=>{
+ const {r,api,id,file,t}=await heldFixture();
+ const original=r.files.get(t.response);
+ assert.equal(await api.recoverHeld(id,()=>false),false);assert.equal(api.historyStatus().held,1);
+ assert.equal(await api.recoverHeld(id,v=>v.saved===1&&v.empty===0),true);
+ await r.tick();assert.equal(r.requests,0);assert.equal(r.commits,1);assert.equal(r.files.get(t.response),original);
+ r.context.fetch=async()=>({ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content:pack.stages.L2.sections.map(s=>'## '+s+'\nEvidence here.').join('\n')+'\nZOTERO_TAGS_JSON_START\n{}\nZOTERO_TAGS_JSON_END'}}]})});
+ await r.tick();await r.tick();
+ const s=JSON.parse(r.files.get(file));assert.equal(s.historyJob.done.length,1);assert.equal(s.historyJob.held.length,0);
+ assert.equal(r.commits,2);assert.equal(s.tasks[0].calls.length,1);assert.equal(s.historyJob.index,1);
+});
+test('held empty answer creates one new generation and never overwrites old file',async()=>{
+ const {r,api,id,t,file}=await heldFixture(true),old=r.files.get(t.response);
+ assert.equal(await api.recoverHeld(id,v=>v.empty===1&&v.saved===0),true);
+ await r.tick();assert.equal(r.requests,1);assert.equal(r.commits,1);assert.equal(r.files.get(t.response),old);
+ const s=JSON.parse(r.files.get(file));assert.equal(s.tasks[0].generation,1);assert.equal(s.tasks[0].calls.length,2);
+});
+test('held source changes still block recovery',async()=>{
+ const {r,api,id}=await heldFixture();r.files.set('/cache/pdf',r.files.get('/cache/pdf')+'new data');
+ await assert.rejects(api.recoverHeld(id,()=>true),/安全恢复/);assert.equal(r.requests+r.commits,0);assert.equal(api.historyStatus().held,1);
+});
+test('two earlier isolated holds do not stop a later unrelated content error',async()=>{
+ const {r,file}=await interruptedHistory(),s=JSON.parse(r.files.get(file)),j=s.historyJob,t=s.tasks[0];
+ const first=j.rows[0];j.rows.unshift(...[0,1,2,3].map(n=>({...first,key:'user:123/PAST'+n})));
+ j.held=[{key:j.rows[0].key,why:'output-tags-json'},{key:j.rows[2].key,why:'review-history-changed'}];
+ j.index=4;delete j.stopped;t.reason='output-empty-or-reasoning';
+ const sim=runtime();sim.files.set(file,JSON.stringify(s));await sim.start();await sim.configure();await sim.tick();
+ const status=sim.args.api.historyStatus();assert.equal(status.held,3);assert.equal(status.status,'分批处理中');
+});
+test('long request records a JSON fallback without claiming stream completion',async()=>{
+ const r=await historyFixture(),api=r.args.api;
+ await api.configure({role:'executor',baseURL:'http://127.0.0.1:9527/v1',model:'Qwen3.8-27B-FP8'});await api.resume();
+ r.files.set('/cache/pdf','Paper. '.repeat(16000));
+ const fetch=r.context.fetch;
+ r.context.fetch=async(...args)=>({...await fetch(...args),headers:{get:()=> 'application/json; charset=utf-8'}});
+ await api.action(r.args,false,'fill',1);await r.tick();
+ assert.deepEqual(plain((await api.queue()).tasks[0].calls.at(-1).stream),{requested:true,format:'json',done:false});
+ assert.equal(r.commits,1);
 });

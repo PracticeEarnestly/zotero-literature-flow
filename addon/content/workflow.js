@@ -622,16 +622,21 @@ var LiteratureFlow = (() => {
     }
     if(value){const l=Components.classes['@mozilla.org/login-manager/loginInfo;1'].createInstance(Components.interfaces.nsILoginInfo);l.init(LOGIN,null,'Literature Flow','api',value,'','');await Services.logins.addLoginAsync(l);}
   }
-  async function http(path,body,timeout=pack.timeoutMs) {
+  async function http(path,body,timeout=pack.timeoutMs,call) {
+    const report=body?.stream&&call?(call.stream={requested:true,format:'pending',done:false}):null;
     const base=endpoint(config.baseURL),token=await key(),ac=new AbortController();controllers.add(ac);
     const timeoutID=setTimeout(()=>ac.abort(),timeout);
     try {
       const r=await fetch(base+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(token ? {Authorization:'Bearer '+token} : {})},body:body?JSON.stringify(body):undefined,signal:ac.signal,redirect:'error'});
       if(!r.ok)throw Object.assign(new Error('http-'+r.status),{code:'http-'+r.status});
-      if(body?.stream&&!r.headers?.get('content-type')?.includes('application/json')){
+      const mime=r.headers?.get('content-type')?.toLowerCase()||'';
+      if(report)report.format=mime.includes('application/json')?'json':mime.includes('text/event-stream')?'sse':'unknown';
+      if(body?.stream&&!mime.includes('application/json')){
         // Fetch drains the HTTP stream as it arrives. Validate the complete
         // event sequence before it can reach the response store.
-        return C.chatStream(await r.text());
+        const parsed=C.chatStream(await r.text(),report||{});
+        if(report)report.format='sse';
+        return parsed;
       }
       try{return await r.json();}catch{throw new Error('output-invalid-json');}
     }catch(e){if(/^(http-|output-|network-stream-)/.test(e.message))throw e;throw new Error(ac.signal.aborted?'network-timeout':'network-request-failed');}
@@ -643,7 +648,7 @@ var LiteratureFlow = (() => {
       [defaults.model,'Qwen3.8-27B-FP8'].includes(config.model);
   }
   const effortFor=stage=>localQwen()?config.efforts[stage]:undefined;
-  async function request(item,stage,source,contract,missing,longFailure=false,effort) {
+  async function request(item,stage,source,contract,missing,longFailure=false,effort,call) {
     if(!config.model.trim())throw new Error('review-model-empty');
     const prompt=contract.stages[stage].prompt.replace(/\{\{title\}\}/g,()=>item.title).replace(/\{\{authors\}\}/g,()=>item.authors);
     const instruction=C.finalStageInstruction(stage,contract);
@@ -652,11 +657,11 @@ var LiteratureFlow = (() => {
     if(missing){
       const task='仅依据论文原文补充 '+stage+' 缺失章节。逐项输出以下 Markdown 二级标题及对应正文，不要生成其他标题、标签、引言或已有章节。缺少依据时明确写出未报告，不得猜测。\n'+missing.map(s=>'## '+s).join('\n');
       const data=await http('/chat/completions',{model:config.model,...contract.parameters,...transport,messages:[
-        {role:'system',content:contract.system+'\n'+task},{role:'user',content:item.title+'\n<Paper>\n'+source.text+'\n</Paper>\n'+task}]});
+        {role:'system',content:contract.system+'\n'+task},{role:'user',content:item.title+'\n<Paper>\n'+source.text+'\n</Paper>\n'+task}]},pack.timeoutMs,call);
       const c=data.choices?.[0];
       return {text:c?.message?.content,finish:c?.finish_reason,model:data.model||config.model,usage:data.usage};
     }
-    const data=await http('/chat/completions',{model:config.model,...contract.parameters,...transport,messages:[{role:'system',content:contract.system+'\nPDF 文字层可能漏掉微前缀、希腊字母、比较符号或截断数字。遇到疑点请标明需核对原页，勿猜测数值、换算单位或拼接跨列单元格。'+(instruction?'\n\n'+instruction:'')},{role:'user',content:prompt+'\n\n<Paper>\n'+source.text+'\n</Paper>'+(instruction?'\n\n'+instruction:'')}]});
+    const data=await http('/chat/completions',{model:config.model,...contract.parameters,...transport,messages:[{role:'system',content:contract.system+'\nPDF 文字层可能漏掉微前缀、希腊字母、比较符号或截断数字。遇到疑点请标明需核对原页，勿猜测数值、换算单位或拼接跨列单元格。'+(instruction?'\n\n'+instruction:'')},{role:'user',content:prompt+'\n\n<Paper>\n'+source.text+'\n</Paper>'+(instruction?'\n\n'+instruction:'')}]},pack.timeoutMs,call);
     const choice=data.choices?.[0];
     return {text:choice?.message?.content,finish:choice?.finish_reason,model:data.model,usage:data.usage};
   }
@@ -724,7 +729,11 @@ var LiteratureFlow = (() => {
   const historyStamp=(item,omit=[])=>hash(JSON.stringify([historyKey(item),item.title,item.authors,item.extra,item.l1Choice,
     item.notes.filter(n=>!omit.includes(n.key)).map(n=>[n.key,n.html,[...n.tags].sort()]).sort((a,b)=>a[0].localeCompare(b[0]))]));
   const historyCheck=ok=>{if(!ok)throw Error('review-history-changed');};
+  function checkHistorySync(){
+    if(Zotero.Sync?.Runner?.syncInProgress)throw Error('waiting-history-sync');
+  }
   async function historySource(item,level){
+    checkHistorySync();
     historyCheck(idleHistory()&&item?.writable&&!item.deleted&&!item.autoExcluded&&item.libraryID===Zotero.Libraries.userLibraryID&&
       level>=2&&level===C.target(C.rating(item.extra,item.tags,engine.state.tagAdapter))&&!config.bindings[historyKey(item)]&&
       !item.tags.some(t=>/^LF:(Request|Remote):/.test(t)));
@@ -782,7 +791,7 @@ var LiteratureFlow = (() => {
   }
   function historyRetry(job){
     const last=job.held.at(-1);
-    if(!job.stopped||!last||!C.transient(last.why)||job.rows[job.index-1]?.key!==last.key)return;
+    if(job.replay?.length||!job.stopped||!last||!C.transient(last.why)||job.rows[job.index-1]?.key!==last.key)return;
     return engine.state.tasks.find(t=>t.backfill?.job===job.id&&t.backfill.key===last.key&&
       t.status==='failed'&&t.reason===last.why&&!t.archived&&!t.response&&!t.cachedOnly);
   }
@@ -791,12 +800,12 @@ var LiteratureFlow = (() => {
       const job=engine.state.historyJob;
       if(!idleHistory()||!job?.stopped||job.id!==id||engine.busy)throw Error('请先确认执行端空闲并刷新批次');
       const task=retry&&historyRetry(job);
-      if((retry&&!task)||(!retry&&job.index>=job.rows.length))throw Error('批次状态已变化');
+      if((retry&&!task)||(!retry&&job.index>=job.rows.length&&!job.replay?.length))throw Error('批次状态已变化');
       if(task){
         if(await engine.p.findResponse(task.id,task.generation))throw Error('发现已存响应，请先核对');
         await backfillInput(task,await get(task.itemID));
       }
-      if(!confirm({remaining:job.rows.length-job.index,retry:task?.parent,stage:task?.stage}))return false;
+      if(!confirm({remaining:job.rows.length-job.index+(job.replay?.length||0),retry:task?.parent,stage:task?.stage}))return false;
       if(!idleHistory()||engine.busy||task&&historyRetry(job)!==task)throw Error('请等待同步并刷新批次');
       if(task){
         job.held.pop();job.index--;job.current=task.backfill.key;
@@ -804,7 +813,50 @@ var LiteratureFlow = (() => {
         delete task.wrongStageRetries;
       }
       delete job.finished;delete job.stopped;
-      job.holdBaseline=job.held.length;
+      job.holdBaseline=job.held.length;job.consecutiveHolds=0;
+      await engine.save();return true;
+    });
+  }
+  // Never rewind the cursor over finished papers. Revisit only validated
+  // held rows, cached answers first, using the original task and generation.
+  async function recoverHeld(id,confirm){
+    return engine.serial(async()=>{
+      const job=engine.state.historyJob;
+      const ready=()=>idleHistory()&&!engine.busy&&!patching&&job&&job.id===id&&
+        (job.stopped||job.finished)&&!job.replay?.length;
+      if(!ready())throw Error('请等同步结束后刷新批次');
+      const plan=[];
+      for(const h of job.held){
+        const row=job.rows.slice(0,job.index).find(r=>r.key===h.key);
+        if(!row||job.done.includes(row.key))continue;
+        const t=engine.state.tasks.find(t=>t.backfill?.job===id&&t.backfill.key===h.key&&
+          t.itemID===row.id&&row.missing.includes(t.stage)&&!t.archived&&!t.revision&&t.response&&
+          (t.status==='failed'&&/^output-/.test(t.reason)||t.status==='waiting'&&t.reason==='review-history-changed'));
+        if(!t||t.contract!==pack.id||t.backfill.hash!==row.hash||t.backfill.pdf!==row.pdf)continue;
+        try{
+          const env=await read(t.response),item=await get(t.itemID),deps=C.stages.slice(0,C.stages.indexOf(t.stage));
+          if(!item||env?.task!==t.id||env.stage!==t.stage||env.contract!==pack.id||env.generation!==t.generation||
+            !Array.isArray(env.dependencies)||env.dependencies.length!==deps.length||env.response?.finish!=='stop')continue;
+          const levels=C.inspect(item,pack,engine.state.tasks);
+          if(levels[t.stage].state!=='missing'||deps.some((k,i)=>levels[k].state!=='complete'||!C.dependencyMatches(levels[k],env.dependencies[i])))continue;
+          if(!C.comparableInput(await backfillInput(t,item),env.input))continue;
+          const empty=t.reason==='output-empty-or-reasoning'&&!C.cleanResponseText(env.response);
+          if(empty){
+            if(t.emptyRetries||await engine.p.findResponse(t.id,t.generation+1))continue;
+          }else await engine.validateSaved(t,env);
+          plan.push({key:h.key,id:t.id,generation:t.generation,empty});
+        }catch{ /* Changed inputs or invalid responses remain held. */ }
+      }
+      if(!ready()||!plan.length)throw Error('没有可安全恢复的暂留结果，请核对任务明细');
+      plan.sort((a,b)=>Number(a.empty)-Number(b.empty));
+      const selected=new Set(plan.map(p=>p.key));
+      if(selected.size!==plan.length)throw Error('批次记录重复');
+      const info={saved:plan.filter(p=>!p.empty).length,empty:plan.filter(p=>p.empty).length,
+        remaining:job.rows.length-job.index,items:plan.map(p=>p.key.split('/').pop())};
+      if(!confirm(info))return false;
+      if(!ready())throw Error('批次已变化，请刷新');
+      job.replay=plan;job.held=job.held.filter(h=>!selected.has(h.key));job.holdBaseline=job.held.length;
+      delete job.finished;delete job.stopped;job.current=null;job.consecutiveHolds=0;
       await engine.save();return true;
     });
   }
@@ -812,12 +864,15 @@ var LiteratureFlow = (() => {
     const job=engine.state.historyJob;if(!job)return null;
     const retry=historyRetry(job);
     return {id:job.id,total:job.rows.length,done:job.done.length,held:job.held.length,current:job.current||null,
-      remaining:job.rows.length-job.index,canResume:!!job.stopped&&job.index<job.rows.length,
+      remaining:job.rows.length-job.index+(job.replay?.length||0),
+      canRecover:!!((job.stopped||job.finished)&&!job.replay?.length&&job.held.some(h=>h.why==='review-history-changed'||/^output-/.test(h.why))),
+      canResume:!!job.stopped&&(job.index<job.rows.length||!!job.replay?.length),
       retry:retry?.parent,why:job.held.at(-1)?.why,
       status:job.finished?'已结束':job.stopped?'已停止后续批次':'分批处理中'};
   }
   async function backfillInput(t,item){
     const ref=t.backfill,src=await historySource(item,ref.level);
+    checkHistorySync();
     historyCheck(!engine.state.tasks.some(x=>x!==t&&x.parent===item.key&&x.scope===item.scope&&x.status!=='completed'));
     historyCheck(ref.key===historyKey(item)&&ref.pdf===src.pdfKey&&src.hash===ref.hash&&historyStamp(item)===ref.stamp);
     return src;
@@ -827,17 +882,30 @@ var LiteratureFlow = (() => {
     if(!job||job.stopped||job.finished||!idleHistory()||engine.busy)return;
     await engine.serial(async()=>{
       if(job!==engine.state.historyJob||job.stopped||job.finished||!idleHistory())return;
-      const row=job.rows[job.index],tasks=engine.state.tasks;
+      const replay=job.replay?.[0],row=replay?job.rows.find(r=>r.key===replay.key):job.rows[job.index],tasks=engine.state.tasks;
+      const advance=()=>{if(replay)job.replay.shift();else job.index++;job.current=null;};
       const previous=tasks.filter(t=>t.backfill?.job===job.id&&t.backfill.key===row.key);
-      const hold=why=>{job.held.push({key:row.key,why});job.index++;job.current=null;};
+      const hold=why=>{job.held.push({key:row.key,why});job.consecutiveHolds=(job.consecutiveHolds||0)+1;advance();};
+      if(replay&&!replay.started){
+        const t=previous.find(t=>t.id===replay.id);
+        if(t&&!t.archived&&t.generation===replay.generation&&t.response&&
+            (t.status==='failed'||t.status==='waiting'&&t.reason==='review-history-changed')){
+          if(replay.empty){
+            if(t.reason!=='output-empty-or-reasoning'||t.emptyRetries)throw Error('暂留任务状态变化');
+            t.emptyRetries=1;t.generation++;t.attempts=0;delete t.response;delete t.cachedOnly;
+            t.reason='retry-empty-response';
+          }else{t.cachedOnly=true;t.reason='checking-saved-response';}
+          replay.started=true;t.status='queued';t.nextAt=0;job.current=row.key;
+          await engine.save();return;
+        }
+      }
       const pending=previous.find(t=>t.status!=='completed');
       if(pending&&['queued','running','ready_to_commit'].includes(pending.status))return;
       if(pending&&pending.status==='waiting'&&!C.decision(pending.reason))return;
       if(pending){
         hold(pending.reason||pending.status);
-        const prior=job.rows[job.index-2];
         const recent=job.held.slice(job.holdBaseline||0);
-        const consecutive=prior&&recent.at(-2)?.key===prior.key&&C.transient(recent.at(-2).why);
+        const consecutive=job.consecutiveHolds>=2&&C.transient(recent.at(-2)?.why);
         if(/^(http-|network-|internal-)/.test(pending.reason||'')&&
            (!C.transient(pending.reason)||consecutive))job.stopped=true;
       }else{
@@ -849,7 +917,7 @@ var LiteratureFlow = (() => {
           const levels=C.inspect(item,pack,tasks),next=row.missing.find(stage=>levels[stage].state!=='complete');
           if(!next){
             historyCheck(C.stages.slice(0,row.level).every(stage=>levels[stage].state==='complete'));
-            job.done.push(row.key);job.index++;job.current=null;
+            job.done.push(row.key);job.consecutiveHolds=0;advance();
           }else{
             const ref=await historyCandidate(row.id);
             historyCheck(!tasks.some(t=>t.parent===item.key&&t.scope===item.scope&&t.stage===next));
@@ -864,13 +932,16 @@ var LiteratureFlow = (() => {
           }
         }catch(e){if(!idleHistory())return;hold(e.message==='review-history-changed'?e.message:'review-history-ineligible');}
       }
-      if(job.held.length-(job.holdBaseline||0)>=3)job.stopped=true;
-      if(job.index>=job.rows.length)job.finished=Date.now();
+      // Isolated output or source issues do not exhaust the whole batch.
+      // Stop on a run of three held papers, even for mixed failure causes.
+      if(job.consecutiveHolds>=3)job.stopped=true;
+      if(!job.replay?.length&&job.index>=job.rows.length)job.finished=Date.now();
       await engine.save();
     });
   }
   async function separateCommit(t,item,html,tags,valid){
     const ref=t.backfill;
+    checkHistorySync();
     historyCheck(valid()&&idleHistory()&&historyStamp(item)===ref.stamp);
     const backup=PathUtils.join(dir,'note-backups');
     await IOUtils.makeDirectory(backup,{ignoreExisting:true,permissions:0o700});
@@ -878,6 +949,7 @@ var LiteratureFlow = (() => {
     let savedKey;
     await Zotero.DB.executeTransaction(async()=>{
       const fresh=await get(item.id),parent=await Zotero.Items.getAsync(item.id);
+      checkHistorySync();
       historyCheck(valid()&&idleHistory()&&fresh?.writable&&!fresh.deleted&&!fresh.autoExcluded&&historyStamp(fresh)===ref.stamp&&
         C.target(C.rating(fresh.extra,fresh.tags,engine.state.tagAdapter))===ref.level&&C.inspect(fresh,pack,engine.state.tasks)[t.stage].state==='missing');
       const note=new Zotero.Item('note');note.libraryID=parent.libraryID;note.parentID=parent.id;
@@ -1218,7 +1290,7 @@ var LiteratureFlow = (() => {
     async removeExcludedCollection(identity){
       config.excludedCollectionKeys=config.excludedCollectionKeys.filter(value=>value!==identity);saveConfig();const result=await applyExclusionRules();return {...await api.exclusions(),...result};
     },
-    auditRecent,auditLibrary,recoverAudit,restoreHistorical,chooseL1,previewHistory,startHistory,historyStatus,resumeHistory,
+    auditRecent,auditLibrary,recoverAudit,restoreHistorical,chooseL1,previewHistory,startHistory,historyStatus,resumeHistory,recoverHeld,
     async stopHistory(){await engine.serial(async()=>{
       const job=engine.state.historyJob;if(!job)return;
       job.stopped=true;await engine.save();
@@ -1407,7 +1479,7 @@ var LiteratureFlow = (() => {
         let piece;
         try{
           if(!valid())throw Error('补全任务已变化');
-          piece=await request(item,t.stage,saved.input,pack,gaps,false,effort);
+          piece=await request(item,t.stage,saved.input,pack,gaps,false,effort,call);
           call.result='received';call.tokens=C.totalTokens(piece.usage);
         }catch(e){
           call.result=/^(network-[a-z-]+|http-\d{3}|output-[a-z-]+)$/.test(e.message)?e.message:'request-error';

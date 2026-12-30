@@ -578,3 +578,23 @@ test('unit checks flag prefix substitutions, normalize micro signs and avoid amb
  for(const [src,out] of [['5 μg/ml','5 µg/mL'],['5 mg/ml and 5 μg/ml','5 μg/mL'],['5 mg/ml','5000 ug/ml'],['5 mg/ml','5 ng/L'],['15 mg/ml','5 ng/ml'],['0.5 mg/ml','5 ng/ml']])
   assert.deepEqual(C.changedUnits(src,out),[]);
 });
+
+test('repair only one literal .tag() after a JSON array, retaining raw text',()=>{
+ const raw=output('L2');raw.text=raw.text.replace(/\{"evidence".*\}/,'{\n"phenotype": ["example"].tag(),\n"evidence":["Evidence:E2"]\n}');
+ const original=raw.text;
+ assert.deepEqual(C.validate(raw,'L2',pack).tags,['Evidence:E2']);assert.equal(raw.text,original);
+ for(const value of ['.tag(1)','.tag().tag()','.other()','.tag();'])assert.throws(()=>C.validate({...raw,text:original.replace('.tag()',value)},'L2',pack),/output-tags-json/);
+});
+test('local empty answer retries once, keeps both generations and cannot loop after restart',async()=>{
+ const f=fixture();f.p.effort=()=> 'medium';f.p.request=async()=>({text:' ',finish:'stop'});
+ await f.e.plan(f.item,1);await f.e.step();
+ assert.equal(f.saved.tasks[0].reason,'retry-empty-response');assert.equal(f.responses.size,1);
+ const e=new C.Engine(f.p,pack,clone(f.saved));await e.recover();await e.step();await e.step();
+ assert.equal(f.responses.size,2);assert.equal(f.commits,0);assert.equal(f.saved.tasks[0].status,'failed');
+ assert.equal(f.saved.tasks[0].reason,'output-empty-or-reasoning');
+ await e.taskAction([e.state.tasks[0].id],'revalidate');await e.step();assert.equal(f.responses.size,2);
+});
+test('separate probable attached citation digits from genuinely missing series',()=>{
+ assert.deepEqual(C.seriesReview('GSE11016960 GSE23456⁹','GSE110169 GSE23456 GSE88888'),{citations:['GSE110169'],missing:['GSE88888']});
+ assert.deepEqual(C.seriesReview('GSE1234567 GSE12345','GSE12345'),{citations:[],missing:[]});
+});
