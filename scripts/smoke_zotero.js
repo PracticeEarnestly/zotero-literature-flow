@@ -145,6 +145,33 @@ async function testFlow(){
     const proof=(await api.view({selection:[sample.id],collections:[]},false)).items[0];
     expect(proof.levels.L1.state==='complete'&&proof.levels.L1.note===isolated.key,'standalone recovered note');
     r.separate=true;
+    const target=new Zotero.Item('journalArticle');
+    const linkTitle='Synthetic missing PDF '+('LongTitle'.repeat(18));
+    target.setField('title',linkTitle);await target.saveTx();
+    await win.ZoteroPane.selectItem(item.id);
+    await api.action({selection:[target.id],collections:[]},false,'fill',1);
+    const problem=()=>Array.from(el('problemList').querySelectorAll('.problem-link')).find(b=>b.textContent.includes(linkTitle));
+    for(let i=0;i<45&&!problem();i++)await wait(300);
+    expect(problem()?.querySelector('.hint')?.textContent.includes('PDF'),'problem target');
+    for(const width of [650,1000]){
+      panel.resizeTo(width,760);await wait(200);
+      const row=problem().parentElement,actions=row.querySelector('.buttons');
+      const a=problem().getBoundingClientRect(),b=actions.getBoundingClientRect();
+      expect(a.width>0&&a.right<=panel.innerWidth&&row.scrollWidth<=row.clientWidth+1&&
+        (a.right<=b.left+1||a.bottom<=b.top+1),'problem layout '+width);
+    }
+    const selected=()=>win.ZoteroPane.getSelectedItems()[0]?.id;
+    problem().parentElement.querySelector('.buttons button').click();await wait(150);
+    expect(!el('problemDetails').hidden&&selected()===item.id,'diagnosis must not navigate');
+    for(const clickTarget of [()=>problem().querySelector('strong'),()=>problem().querySelector('.hint'),()=>el('problemDetails').querySelector('.problem-link')]){
+      await win.ZoteroPane.selectItem(item.id);panel.focus();await wait(100);
+      clickTarget().click();
+      for(let i=0;i<20&&selected()!==target.id;i++)await wait(100);
+      expect(selected()===target.id&&!panel.closed,'problem navigation');
+    }
+    const pending=(await api.queue()).tasks.find(t=>t.parent===target.key);
+    expect(pending?.reason==='waiting-pdf'&&!pending.calls?.length,'navigation must not retry');
+    r.problemNavigation=true;
     panel.close();r.passed=true;
   }catch(e){r.error=String(e)+' '+String(e.stack).slice(0,450);}
   await IOUtils.writeUTF8(dir+'/check.json',JSON.stringify(r));

@@ -186,6 +186,16 @@ footer { padding-bottom: 10px; }
 .problem-row { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 12px; border: 1px solid var(--soft-border); border-radius: 7px; background: var(--bg); }
 .problem-row > div:first-child { min-width: 0; overflow-wrap: anywhere; }
 .problem-row .buttons { margin: 0; justify-content: flex-end; }
+#problemList .problem-row { padding: 0; gap: 0; }
+#problemList .buttons { flex: 0 1 auto; max-width: 48%; padding: 10px 12px; }
+.problem-link { display: block; min-width: 0; min-height: 0; padding: 0; border: 0; background: transparent; color: var(--accent); text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.problem-link strong { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--border); }
+.problem-link:hover strong, .problem-link:focus-visible strong { text-decoration-color: currentColor; }
+.problem-link .hint { display: block; margin-top: 3px; }
+#problemList .problem-link { flex: 1 1 auto; align-self: stretch; padding: 12px; }
+#problemList .problem-link:focus-visible { outline-offset: -3px; }
+#problemDetails .problem-link { margin-bottom: 5px; font-family: system-ui, sans-serif; }
+@media (max-width: 700px) { #problemList .buttons { max-width: 100%; padding-top: 0; } }
 .problem-details { padding: 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--notice); }
 @media (max-width: 700px) { .problem-row { align-items: stretch; flex-direction: column; } .problem-row .buttons { justify-content: flex-start; } }
 

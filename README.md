@@ -2,7 +2,9 @@
 
 [全库巡检与任务恢复](docs/WORKFLOW_0270.md) · [从旧版迁移](docs/MIGRATION.md) · [双机配置与提醒](docs/WORKFLOW_0120.md) · [重复 PDF 和批注](docs/PDF_SELECTION_AND_DUPLICATES.md)
 
-**0.27.5 正式版**　[下载安装包](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.27.5/zotero-literature-flow-0.27.5.xpi) · [SHA-256](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.27.5/zotero-literature-flow-0.27.5.xpi.sha256) · [发布说明](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/tag/v0.27.5)
+**0.27.6 正式版**　[下载安装包](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.27.6/zotero-literature-flow-0.27.6.xpi) · [SHA-256](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.27.6/zotero-literature-flow-0.27.6.xpi.sha256) · [发布说明](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/tag/v0.27.6)
+
+**0.27.6 支持从「需要处理」直接定位文献。** 点击标题或下方的异常说明，Zotero 会选中对应条目。右侧「查看原因」仍可单独展开详情，展开后的标题也可点击。定位操作不会重试任务。
 
 **0.27.5 支持复核暂留任务。** 历史批次停止或结束后，可在「工作流检查」中选择「复核暂留并继续」。插件会先核对并复用已保存的结果，再处理空答复和剩余文献。本机 Qwen 返回空正文时，最多自动重试一次。任务中心的「历史」会显示长文请求是否完整接收了流式响应。
 

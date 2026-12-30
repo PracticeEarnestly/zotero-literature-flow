@@ -374,15 +374,30 @@ async function pickRepairFile(t){
   finally{pickingPDF=false;await refreshQueue();}
 }
 function needsAttention(t){if(t.archived)return false;return t.status==='failed'||t.status==='waiting'&&(/^(review-|waiting-(reading-review|pdf|local-pdf|local-markdown|stale-index|fulltext|main-pdf))/.test(t.reason||''));}
+function problemLink(t,description){
+  const link=make('button'),title=make('strong');
+  link.type='button';link.className='problem-link';
+  title.textContent=t.title+' · '+t.stage;
+  link.title='在 Zotero 中定位条目';
+  link.setAttribute('aria-label',link.title+' · '+title.textContent+(description?' · '+description:''));
+  link.appendChild(title);
+  if(description){
+    const hint=make('span');hint.className='hint';hint.textContent=description;link.appendChild(hint);
+  }
+  link.addEventListener('click',()=>api.locate(t.id).catch(e=>message(e.message)));
+  return link;
+}
 async function showProblem(t){
-  const box=$('problemDetails');box.hidden=false;box.textContent='正在检查已保存结果…';box.scrollIntoView({block:'nearest'});
-  try{const d=await api.diagnoseTask(t.id),lines=[t.title+' · '+t.stage,reasonLabels[t.reason]||t.reason||'需要处理'];
+  const box=$('problemDetails'),details=make('span');
+  details.textContent='正在检查已保存结果…';
+  box.replaceChildren(problemLink(t),details);box.hidden=false;box.scrollIntoView({block:'nearest'});
+  try{const d=await api.diagnoseTask(t.id),lines=[reasonLabels[t.reason]||t.reason||'需要处理'];
     if(repairWaiting(t))lines.push('处理后点击“复查 PDF”。复查不会绕过下载间隔。PDF 恢复后，原阅读任务会继续。'+repairTime(t));
     else if(!d.saved)lines.push('没有可用的已存模型结果。');
     else if(t.reason==='output-missing-sections')lines.push(d.missingSections.length?'缺失或没有正文的必需章节：\n'+d.missingSections.map(x=>'• '+x).join('\n'):'所需章节均可识别；可尝试检查已存结果。');
     else if(t.reason==='review-source-changed'&&d.source){if(d.source.error)lines.push('当前来源：'+(reasonLabels[d.source.error]||d.source.error));else lines.push('PDF 附件：'+(d.source.samePDF?'相同':'不同')+'；已保存 / 当前正文：'+d.source.oldChars+' / '+d.source.currentChars+' 字符。',d.source.same?'正文一致或仅分页符不同；可以检查已存结果。':'正文或来源有变化；核对后可重新请求。');}
-    else lines.push('请按任务原因处理；已保存的结果与原有笔记不会被此检查修改。');box.textContent=lines.join('\n');
-  }catch(e){box.textContent='无法检查：'+(e.message||String(e));}
+    else lines.push('请按任务原因处理；已保存的结果与原有笔记不会被此检查修改。');details.textContent=lines.join('\n');
+  }catch(e){details.textContent='无法检查：'+(e.message||String(e));}
 }
 async function patchMissing(t){
   try{
@@ -391,10 +406,14 @@ async function patchMissing(t){
   }catch(e){message(e.message);}finally{await refreshQueue();}
 }
 function renderProblems(){
-  const list=$('problemList'),problems=(queueState?.tasks||[]).filter(needsAttention);list.replaceChildren();$('problemSummary').textContent=problems.length?`${problems.length} 个任务需要关注。可先查看原因和已存结果。`:'目前没有需要处理的任务。';
-  $('problemSection').hidden=!problems.length;
-  if(problems.length>5)$('problemSummary').textContent=problems.length+' 项需要关注，下方列出前 5 项。点击任务队列的“需处理”查看全部。';
-  for(const t of problems.slice(0,5)){const row=make('div');row.className='problem-row';const info=make('div'),title=make('strong'),reason=make('div');title.textContent=t.title+' · '+t.stage;reason.className='hint';reason.textContent=(reasonLabels[t.reason]||t.reason||'需要处理')+repairTime(t);info.append(title,reason);const actions=make('div');actions.className='buttons';
+  const list=$('problemList'),problems=(queueState?.tasks||[]).filter(needsAttention);
+  list.replaceChildren();$('problemSection').hidden=!problems.length;
+  const more=problems.length>5?'仅显示前 5 项，全部任务见队列的“需处理”。':'';
+  $('problemSummary').textContent=problems.length?problems.length+' 个任务需要关注。点击文献标题可在 Zotero 中定位条目。'+more:'目前没有需要处理的任务。';
+  for(const t of problems.slice(0,5)){
+    const row=make('div');row.className='problem-row';
+    const info=problemLink(t,(reasonLabels[t.reason]||t.reason||'需要处理')+repairTime(t));
+    const actions=make('div');actions.className='buttons';
     const add=(label,fn,disabled=false)=>{const b=make('button');b.textContent=label;b.disabled=disabled;b.addEventListener('click',fn);actions.appendChild(b);};
     add('查看原因',()=>showProblem(t));const locked=queueState.paused||queueState.role!=='executor';
     if(canPickPDF(t))add('选择 PDF 修复',()=>pickRepairFile(t),locked);

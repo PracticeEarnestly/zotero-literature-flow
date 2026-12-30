@@ -912,3 +912,23 @@ test('long request records a JSON fallback without claiming stream completion',a
  assert.deepEqual(plain((await api.queue()).tasks[0].calls.at(-1).stream),{requested:true,format:'json',done:false});
  assert.equal(r.commits,1);
 });
+
+test('locating a problem selects its parent and focuses Zotero without touching the queue',async()=>{
+ const r=runtime();await r.start();await r.configure();const api=r.args.api;
+ r.parent.getAttachments=()=>[];
+ await api.action(r.args,false,'fill',1);await r.tick();
+ const before=plain((await api.queue()).tasks),task=before[0],events=[];
+ assert.equal(task.reason,'waiting-pdf');
+ const pane=r.Zotero.getMainWindow().ZoteroPane;
+ pane.selectItem=async id=>events.push(id);
+ pane.document={defaultView:{focus:()=>events.push('focused')}};
+ await api.locate(task.id);
+ assert.deepEqual(events,[r.parent.id,'focused']);
+ assert.deepEqual(plain((await api.queue()).tasks),before);
+ r.parent.deleted=true;
+ await assert.rejects(api.locate(task.id),/已移除/);
+ r.parent.deleted=false;r.parent.key='ANOTHER1';
+ await assert.rejects(api.locate(task.id),/已移除/);
+ await assert.rejects(api.locate('stale'),/已移除/);
+ assert.equal(events.length,2);assert.equal(r.requests+r.commits,0);
+});
