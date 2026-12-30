@@ -173,12 +173,31 @@
         const detail=make('details'),head=make('summary');
         head.textContent='可存档 '+p.count+' 条，跳过 '+(p.rows.length-p.count)+' 条';detail.append(head);
         for(const m of p.rows){
-          const line=make('p');line.textContent=[m.key,'第 '+m.page+' 页',m.type,m.skip,m.quote,m.comment].filter(Boolean).join(' · ');detail.append(line);
+          const line=make('p');line.textContent=[m.key,'第 '+m.page+' 页',m.type,m.skip,...m.warnings,m.quote,m.comment].filter(Boolean).join(' · ');detail.append(line);
         }
         body.append(detail);
         for(const m of p.native){
           const line=make('p');line.textContent='可另存原生批注 · '+m.key+' · 第 '+m.page+' 页 · '+m.text;detail.append(line);
         }
+        const corrections=make('details'),label=make('summary');
+        label.textContent='历史摘录核对 · '+p.targets.length+' 条，请对照原页后逐条修改';
+        corrections.append(label);
+        for(const t of p.targets){
+          const line=make('p'),button=make('button');
+          line.textContent=[t.pdf,'第 '+t.page+' 页',t.note,...t.warnings,t.before].join(' · ');
+          button.textContent='核对并纠错';
+          button.onclick=()=>execute(async()=>{
+            const after=window.prompt('对照 PDF 输入修正后的摘录，保留原选区。',t.before);
+            if(!after||after===t.before)return;
+            const edit={...t,after};
+            if(t.mark)edit.commentAfter=t.commentBefore;
+            const v=await api.previewCorrections(p.token,[edit]);
+            await api.applyCorrections(v.token,()=>confirm('修改 '+v.notes+' 篇笔记、'+v.native+' 条原生批注，修改会同步。原文\n'+t.before+'\n改为\n'+after+'\n确定保存？'));
+            body.replaceChildren();summary('已纠错，原始文件与选区保留。可在整理历史撤销。');
+          });
+          line.append(button);corrections.append(line);
+        }
+        if(p.targets.length)body.append(corrections);
         function action(prefer,archive,label,native=false){
           const b=make('button');b.textContent=label;body.append(b);
           b.onclick=()=>execute(async()=>{
@@ -254,8 +273,8 @@
       if(r.status!=='restored'){
         action=make('button');action.textContent=r.status==='prepared'?'核对并撤销':'撤销';
         action.onclick=()=>execute(async()=>{
-          if(!confirm(r.reading?'撤销本次阅读设置，将本次生成且未改动的摘录移入回收站？':r.repair?'还原该批次的笔记原链接？':r.migration?'恢复来源批注、评论与引用链接，并将本次生成的存档笔记移入回收站？如已修改，撤销将停止。':'恢复回收站内的副本及缓存，移回批注，将本次生成且未改动的存档笔记移入回收站。该文献将停止自动整理。确定撤销？'))return;
-          await api.undoEdition(r.id);await history();summary(r.reading?'已撤销本次选择及摘录。':r.repair?'已撤销历史链接修复。':r.migration?'已撤销批注迁移，原链接已还原。':'已撤销，恢复的副本不会再次自动整理。若其他插件清除了缓存，可点“补回缺失缓存”。');
+          if(!confirm(r.correction?'恢复本次纠错前的摘录、评论和笔记？已改动的内容不会覆盖。':r.reading?'撤销本次阅读设置，将本次生成且未改动的摘录移入回收站？':r.repair?'还原该批次的笔记原链接？':r.migration?'恢复来源批注、评论与引用链接，并将本次生成的存档笔记移入回收站？如已修改，撤销将停止。':'恢复回收站内的副本及缓存，移回批注，将本次生成且未改动的存档笔记移入回收站。该文献将停止自动整理。确定撤销？'))return;
+          await api.undoEdition(r.id);await history();summary(r.correction?'已恢复原始摘录。':r.reading?'已撤销本次选择及摘录。':r.repair?'已撤销历史链接修复。':r.migration?'已撤销批注迁移，原链接已还原。':'已撤销，恢复的副本不会再次自动整理。若其他插件清除了缓存，可点“补回缺失缓存”。');
         });
       }
       if(r.status==='restored'&&r.backups){
@@ -266,7 +285,7 @@
           summary('已补回 '+count+' 个缓存包。');
         });
       }
-      row(action,r.title+' · '+new Date(r.at).toLocaleString(),r.reading?'主文选择 · '+(r.key||'未变')+' · 内嵌摘录 '+r.count+' 条 · 原生 '+r.native+' 条':r.repair?'历史链接修复 · '+r.links+' 个链接':r.migration?
+      row(action,r.title+' · '+new Date(r.at).toLocaleString(),r.correction?'摘录纠错 · '+r.count+' 条':r.reading?'主文选择 · '+(r.key||'未变')+' · 内嵌摘录 '+r.count+' 条 · 原生 '+r.native+' 条':r.repair?'历史链接修复 · '+r.links+' 个链接':r.migration?
         '批注迁移 · '+r.from+' → '+r.to+' · '+r.moved+' 条 · 合并 '+(r.merged||0)+' 条 · '+r.links+' 个链接':(r.automatic?'自动 · ':'手动 · ')+details(r));
     }
     $('editionTable').hidden=!records.length;summary('本机共 '+records.length+' 次整理。清空回收站或编辑批注后可能无法撤销。');

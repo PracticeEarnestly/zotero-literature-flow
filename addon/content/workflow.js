@@ -459,7 +459,7 @@ var LiteratureFlow = (() => {
     if(!config.model.trim())throw new Error('review-model-empty');
     const prompt=contract.stages[stage].prompt.replace(/\{\{title\}\}/g,()=>item.title).replace(/\{\{authors\}\}/g,()=>item.authors);
     const instruction=C.finalStageInstruction(stage,contract);
-    const data=await http('/chat/completions',{model:config.model,...contract.parameters,messages:[{role:'system',content:contract.system+(instruction?'\n\n'+instruction:'')},{role:'user',content:prompt+'\n\n<Paper>\n'+source.text+'\n</Paper>'+(instruction?'\n\n'+instruction:'')}]});
+    const data=await http('/chat/completions',{model:config.model,...contract.parameters,messages:[{role:'system',content:contract.system+'\nPDF 文字层可能漏掉微前缀、希腊字母、比较符号或截断数字。遇到疑点请标明需核对原页，勿猜测数值、换算单位或拼接跨列单元格。'+(instruction?'\n\n'+instruction:'')},{role:'user',content:prompt+'\n\n<Paper>\n'+source.text+'\n</Paper>'+(instruction?'\n\n'+instruction:'')}]});
     const choice=data.choices?.[0];
     return {text:choice?.message?.content,finish:choice?.finish_reason,model:data.model,usage:data.usage};
   }
@@ -922,6 +922,8 @@ var LiteratureFlow = (() => {
       await engine.serial(async()=>{engine.state.reviveCancelledOnPDF=!!revive;await engine.save();});return engine.state.reviveCancelledOnPDF;
     },
     async taskAction(ids,action,rows){const count=await engine.taskAction(ids,action,rows);for(const t of engine.state.tasks.filter(t=>ids.includes(t.id))){const item=await get(t.itemID);if(item?.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);}return count;},
+    previewCorrections:(...args)=>editions.previewCorrections(...args),
+    applyCorrections:(...args)=>editions.applyCorrections(...args),
     reviewEditionSet:(...args)=>editions.reviewSet(...args),
     applyEditionSet:(...args)=>editions.applySet(...args),
     migrateEditionAnnotations:(...args)=>editions.migrate(...args),

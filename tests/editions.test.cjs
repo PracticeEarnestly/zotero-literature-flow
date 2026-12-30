@@ -54,7 +54,7 @@ function fixture(){
     writeJSON:async(k,v)=>{if(ctx.full)throw Error('磁盘已满');storage.set(k,structuredClone(v));},readJSON:async k=>structuredClone(storage.get(k))};
   const api=organize({C,Zotero,IOUtils,PathUtils:{join:(...a)=>a.join('/')},engine,dir:'dir',scope:()=> 's',allowed:()=>true,
     bound:()=>ctx.bound,selected:async()=>[parent],isFilePDF:a=>a.kind==='pdf',uuid:()=>crypto.randomUUID(),hash:x=>String(x),
-    comparePages:async(x,y,n,stop)=>{ctx.compares=(ctx.compares||0)+1;return ctx.different||stop()?0:n;},
+    comparePages:async(x,y,n,stop)=>{if(x.archiveOnly)return {pages:[{text:x.bytes,chars:[]}],marks:[],clean:true};ctx.compares=(ctx.compares||0)+1;return ctx.different||stop()?0:n;},
     acquisitionModule:()=>ft,autoExclusion:()=>ctx.excluded,
     inspectMinerU:async(p,pdf,z)=>{if(z.forKey!==pdf.key)throw Error();return {total:1,pdfHash:pdf.data,zipHash:z.data};}});
   return {api,items,ctx,state,a,b,keep,copy,draft,zip,other,parent,tools,Zotero};
@@ -526,4 +526,78 @@ test('extract glyphs by center in quad order and suppress only known archive sou
   assert.equal(C.embeddedArchived([block],{...m,quote:'AB'}),true);
   assert.equal(C.embeddedArchived([block],{...m,key:'AAAAAAAA',quote:'AB'}),false);
   assert.equal(C.embeddedArchived([block],{...m,quote:'AB',comment:'other'}),false);
+});
+
+test('late DOI requires article number, volume, repeated DOI, title and author evidence',()=>{
+  const id='10.1234/science.abc1234',meta={volume:'12',pages:'eabc1234',authors:['Liang','Müller']};
+  const release={key:'A',text:title+' Liang Muller 12, eabc1234\fbody\f'+id+'\f'+id,count:4,available:true};
+  const early={...doc('B','First release: 2020'),text:'First release: 2020 '+title+' DOI '+id};
+  const pick=d=>C.readingPlan([d,early],title,id,meta).key;
+  assert.equal(pick(release),'A');
+  for(const t of ['Muller','12,','eabc1234',id,title])assert.equal(pick({...release,text:release.text.replace(t,'other')}),null);
+  assert.equal(pick({...release,name:'supplementary information.pdf'}),null);
+  assert.equal(C.choosePDF([release,early],title,id),null);
+});
+test('reading evidence handles letter prefixes and abbreviated page ranges',()=>{
+  for(const [pages,label] of [['L62-L64','34: L62–L64'],['134-136','34A:134–36']]){
+    const p={...doc('A',label+' Müller Cheng'),count:3};p.text+='\fsecond\fthird';
+    const role=d=>C.readingRole(d,title,doi,{authors:['Muller','Cheng'],volume:'34',pages});
+    assert.ok(role(p).issue);
+    assert.equal(role({...p,text:p.text.replace('\f',' Author Manuscript\f')}).draft,true);
+    assert.ok(!role({...p,filename:'mmc1.pdf'}).main);
+  }
+});
+test('detect ambiguous symbols and incomplete numbers without inventing characters',()=>{
+  const m={type:'Highlight',rects:[[1,0,3,1]]};
+  const chars=[...'177'].map((c,i)=>[c,[i,0,i+1,1]]);
+  const s=C.embeddedSelection(m,chars);
+  assert.equal(s.quote,'77');assert.match(s.warnings.join(),/数字/);
+  for(const text of ['n ¼ 10','NF- B','100 mg','4-mm','4 uC','(133)- -D',',50%','\uf06d'])
+    assert.ok(C.quoteRisks(text).length,text);
+  assert.deepEqual(C.quoteRisks('100 μg'),[]);
+});
+test('a rotated selection orders lines inside one cell and ignores overlapping quads',()=>{
+  const m={type:'Highlight',rects:[[1.1,0,2.1,3],[0,0,1,3],[0,0,1,3]]};
+  const chars=[...'ABCDEF'].map((c,i)=>[c,[i<3?0:1.1,i%3,i<3?1:2.1,i%3+1]]);
+  const v=C.embeddedSelection(m,chars);
+  assert.equal(v.quote,'ABC DEF');assert.match(v.warnings.join(),/旋转/);
+});
+async function historical(){
+  const f=fixture(),{api,a,copy,parent,Zotero}=f;
+  Zotero.Notes={_editorInstances:[]};
+  Object.assign(a,{annotationType:'highlight',annotationPosition:'{"pageIndex":0}',annotationText:'100 mg',annotationComment:'100 mg'});
+  const note=new Zotero.Item('note');
+  note.parentItemID=1;parent.getNotes=()=>[note.id];
+  note.note='<blockquote><span class="highlight">100 mg</span><br>100 mg (<a href="zotero://open-pdf/library/items/'+copy.key+'?page=9&annotation='+a.key+'">p9</a>)</blockquote>';
+  const review=await api.reviewSet(1);
+  assert.equal(review.targets.length,1);
+  const edit={...review.targets[0],after:'100 μg',commentAfter:'100 μg'};
+  return {...f,note,edit,review};
+}
+test('historical correction preserves links, position, and guards undo against newer edits',async()=>{
+  const {api,note,edit,review,a}=await historical(),before=note.note;
+  const p=await api.previewCorrections(review.token,[edit]);
+  const v=await api.applyCorrections(p.token,()=>true);
+  assert.equal(note.note,before.replaceAll('100 mg','100 μg'));
+  assert.equal(a.annotationText,'100 μg');assert.equal(a.annotationComment,'100 μg');
+  a.annotationPosition='{"pageIndex":2}';
+  await assert.rejects(api.undo(v.journal),/已修改/);
+  a.annotationPosition='{"pageIndex":0}';
+  await api.undo(v.journal);
+  assert.equal(note.note,before);assert.equal(a.annotationText,'100 mg');
+  assert.equal(a.annotationComment,'100 mg');
+});
+test('correction rejects wrong PDF, stale, duplicate, external or auxiliary targets',async()=>{
+  const {api,review,edit,copy,a,note}=await historical();
+  for(const x of [{sha256:'wrong'},{pdf:'another'},{page:9},{note:'another'},{mark:'another'},{before:'mismatch'}])
+    await assert.rejects(api.previewCorrections(review.token,[{...edit,...x}]));
+  await assert.rejects(api.previewCorrections(review.token,[edit,edit]));
+  const p=await api.previewCorrections(review.token,[edit]);
+  note.note+=' changed';
+  await assert.rejects(api.applyCorrections(p.token,()=>true),/已修改/);
+  assert.equal(a.annotationText,'100 mg');
+  a.annotationIsExternal=true;
+  assert.equal((await api.reviewSet(1)).targets.length,0);
+  a.annotationIsExternal=false;copy.attachmentFilename='supplementary.pdf';
+  assert.equal((await api.reviewSet(1)).targets.length,0);
 });

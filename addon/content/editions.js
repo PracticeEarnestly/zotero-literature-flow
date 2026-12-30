@@ -601,7 +601,9 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     const {pdfs,notes,files,signature}=await snapshot(parent);
     check(pdfs.length>=2,'没有多份主文 PDF');
     const title=parent.getField('title'),doi=parent.getField('DOI');
-    const meta={volume:parent.getField('volume'),pages:parent.getField('pages')};
+    const authors=(parent.getCreators?.()||[]).filter(v=>v.creatorTypeID===Zotero.CreatorTypes.getID('author'))
+      .slice(0,2).map(v=>v.lastName);
+    const meta={volume:parent.getField('volume'),pages:parent.getField('pages'),authors};
     const layouts=new Map(),docs=[],rows=[],existing=notes.map(n=>n.getNote());
     for(const [i,a] of pdfs.entries()){
       check(!stop(),'已停止');
@@ -621,13 +623,14 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
         for(const m of data.marks){
           const [rgb,comment,author]=JSON.parse(m.body);
           const color=rgb&&Object.values(rgb).length===3?'#'+Object.values(rgb).map(n=>n.toString(16).padStart(2,'0')).join(''):'';
-          const quote=C.embeddedQuote(m,data.pages[m.index].chars);
+          const {quote,warnings}=C.embeddedSelection(m,data.pages[m.index].chars);
           const fingerprint=digest([key,d.sha256,m.index,m.box,m.body]).slice(0,24);
-          const row={key,page:m.index+1,type:m.type,quote,comment,author,color,fingerprint,rects:m.rects};
+          const row={key,page:m.index+1,type:m.type,quote,warnings,comment,author,color,fingerprint,rects:m.rects};
           if(!['Text','Highlight','Underline','Square'].includes(m.type)||(!quote&&!comment&&m.type!=='Square')||
             comment.length>8192||author.length>512||/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(comment+author))
             row.skip='定位不全，保留原标记';
           else if(C.embeddedArchived(existing,row)||rows.some(v=>v.fingerprint===fingerprint))row.skip='已有存档';
+          else if(warnings.length)row.skip='需核对原页';
           else if(quote&&!comment&&marks.some(n=>n.annotationText&&n.annotationText.replace(/\s/g,'')===quote.replace(/\s/g,'')&&
             JSON.parse(n.annotationPosition).pageIndex===m.index))row.skip='原页已有相同原生摘录';
           rows.push(row);
@@ -640,14 +643,136 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     const available=new Set(docs.filter(d=>d.main&&d.available).map(d=>d.key));
     const usable=rows.filter(m=>!m.skip&&available.has(m.key));
     const copies=linked?[]:nativeCopies(docs,usable,layouts);
-    const key=choice.key!==prior?choice.key:null;
+    const key=prior?null:choice.key;
+    const targets=correctionTargets(notes,docs,rows,pdfs);
+    const omitted=rows.filter(m=>available.has(m.key)&&m.type==='Highlight'&&!m.quote&&!m.comment&&m.skip!=='已有存档'&&!existing.some(n=>n.includes('LF-'+m.fingerprint)));
     const html=usable.length?'<h2>PDF 内嵌批注摘录 · '+C.escape(title)+'</h2><p>原文件保留。请点击页码核对原文及图形。</p>'+usable.map(block).join(''):'';
     check(html.length<500000,'存档笔记过大，已保留原件');
     const token=uuid();
     while(sets.size>=12)sets.delete(sets.keys().next().value);
-    sets.set(token,{id,signature,html,key,copies,at:Date.now(),count:usable.length,hash:setHash(parent,docs)});
-    return {token,key,prior,reason:choice.reason,linked,count:usable.length,rows:rows.map(({rects,...m})=>m),native:copies.map(c=>({key:c.key,page:c.index+1,text:c.text})),
+    sets.set(token,{id,targets,omitted,signature,html,key,copies,at:Date.now(),count:usable.length,hash:setHash(parent,docs)});
+    return {token,key,prior,targets:targets.map(t=>({...t})),reason:prior?"沿用已有阅读选择":choice.reason,linked,count:usable.length,rows:rows.map(({rects,...m})=>m),native:copies.map(c=>({key:c.key,page:c.index+1,text:c.text})),
       docs:docs.map(({text,url,filename,name,...d})=>d)};
+  }
+  const changes=new Map();
+  function correctionTargets(notes,docs,rows,pdfs){
+    const targets=[];
+    for(const d of docs.filter(v=>v.available&&(v.main||v.glyphReview))){
+      const a=pdfs.find(v=>v.key===d.key);
+      const native=a.getAnnotations().filter(v=>!v.deleted&&!v.annotationIsExternal&&v.annotationType==='highlight');
+      for(const n of notes){
+        const html=n.getNote();
+        for(const [chunk] of html.matchAll(/<blockquote>[\s\S]*?<\/blockquote>/g)){
+          const link='zotero://open-pdf/library/items/'+d.key+'?page=';
+          if(!chunk.includes(link))continue;
+          const base={pdf:d.key,note:n.key,sha256:d.sha256};
+          const fp=chunk.match(/ · LF-([a-f0-9]{24})<\/p><\/blockquote>$/)?.[1];
+          const m=fp&&d.main&&rows.find(v=>v.key===d.key&&v.fingerprint===fp);
+          if(m&&chunk.includes(link+m.page+'"')){
+            const text=chunk.match(/^<blockquote><p>([^<]+)<\/p>/)?.[1];
+            if(text)targets.push({...base,fp,page:m.page,before:C.visible(text),warnings:m.warnings});
+          }else{
+            const item=native.find(v=>chunk.includes('&annotation='+v.key+'"'));
+            if(!item?.annotationText||!chunk.includes('>'+C.escape(item.annotationText)+'</span>'))continue;
+            targets.push({...base,mark:item.key,page:JSON.parse(item.annotationPosition).pageIndex+1,
+              before:item.annotationText,commentBefore:item.annotationComment||'',warnings:C.quoteRisks(item.annotationText)});
+          }
+        }
+      }
+    }
+    return targets;
+  }
+  function correctedBlock(html,e){
+    const once=(text,from,to)=>{
+      check(from&&text.split(from).length===2,'原文不唯一或已改变');
+      return text.replace(from,()=>to);
+    };
+    const link='zotero://open-pdf/library/items/'+e.pdf+'?page=';
+    if(e.append){
+      check(html.includes(link)&&!html.includes('LF-'+e.fp)&&html.includes('PDF 内嵌批注摘录'));
+      return html+'<blockquote><p>'+C.escape(e.after)+'</p><p><a href="'+link+e.page+'">'+e.pdf+' · PDF 第 '+e.page+' 页</a> · 原页核对 · LF-'+e.fp+'</p></blockquote>';
+    }
+    const blocks=(html.match(/<blockquote>[\s\S]*?<\/blockquote>/g)||[]).filter(s=>s.includes(link)&&
+      (e.fp?s.includes('LF-'+e.fp):s.includes('&annotation='+e.mark+'"')));
+    check(blocks.length===1,'摘录重复或已变化');
+    const old=blocks[0];
+    let out=once(old,'>'+C.escape(e.before)+(e.fp?'</p>':'</span>'),'>'+C.escape(e.after)+(e.fp?'</p>':'</span>'));
+    if(e.mark&&e.commentAfter!==e.commentBefore){
+      const comment=s=>'<br>'+C.escape(s.split('\n')[0])+' (<a href="';
+      out=once(out,comment(e.commentBefore),comment(e.commentAfter));
+    }
+    return once(html,old,out);
+  }
+  async function previewCorrections(token,edits){
+    const p=sets.get(token);
+    check(p&&Date.now()-p.at<600000&&edits.length&&edits.length<=100,'请重新核对摘录');
+    const parent=await lookup(p.id),s=await snapshot(parent);
+    guard(parent,false,true);check(s.signature===p.signature,'预览后原文已变化');
+    const touched=new Map(),seen=new Set();
+    for(const e of edits){
+      const id=e.mark||e.fp;
+      check(!seen.has(id)&&!!e.mark!==!!e.fp&&typeof e.after==='string'&&e.after.trim()&&e.after.length<=8192&&
+        !/[\u0000-\u001f\uFFFD\p{Co}]/u.test(e.after)&&e.after!==e.before,'重复或无效的纠错');
+      seen.add(id);
+      const n=s.notes.find(v=>v.key===e.note),a=s.pdfs.find(v=>v.key===e.pdf);
+      check(n?.isEditable()&&a&&s.files.find(f=>f.key===e.pdf)?.sha256===e.sha256,'附件或笔记不匹配');
+      if(e.append){
+        check(e.fp&&!e.before&&p.omitted.some(m=>m.key===e.pdf&&m.page===e.page&&m.fingerprint===e.fp));
+      }else{
+        check(p.targets.some(t=>t.pdf===e.pdf&&t.note===e.note&&t.mark===e.mark&&t.fp===e.fp&&
+          t.page===e.page&&t.before===e.before&&t.commentBefore===e.commentBefore),'未找到匹配的原始摘录');
+      }
+      const row=touched.get(n.key)||{...ref(n),note:true,before:n.getNote(),after:n.getNote()};
+      row.after=correctedBlock(row.after,e);touched.set(n.key,row);
+      if(e.mark){
+        const m=a.getAnnotations().find(v=>v.key===e.mark);
+        check(m?.isEditable()&&!m.deleted&&!m.annotationIsExternal&&typeof e.commentAfter==='string'&&e.commentAfter.length<=8192);
+        touched.set(m.key,{...ref(m),pdf:a.key,position:m.annotationPosition,before:m.annotationText,after:e.after,
+          commentBefore:e.commentBefore,commentAfter:e.commentAfter});
+      }
+    }
+    const r={schema:5,kind:'correction',scope:scope(libraryID),id:uuid(),at:Date.now(),status:'prepared',
+      parent:ref(parent),signature:p.signature,title:parent.getField('title'),files:s.files,rows:[...touched.values()],count:edits.length};
+    while(changes.size>=8)changes.delete(changes.keys().next().value);
+    changes.set(r.id,r);
+    return {token:r.id,count:r.count,notes:r.rows.filter(t=>t.note).length,native:r.rows.filter(t=>!t.note).length};
+  }
+  async function changeExcerpts(r,reverse){
+    const parent=await lookup(r.parent.id);
+    guard(parent,false,true);check(parent.key===r.parent.key);
+    return tools().lock(parent,async()=>{
+      if(!reverse)await write(r);
+      await Zotero.DB.executeTransaction(async()=>{
+        const s=await snapshot(parent),editors=Zotero.Notes?._editorInstances;
+        guard(parent,false,true);tools().closed(s.files.map(f=>f.id));
+        check(reverse?digest(s.files)===digest(r.files):s.signature===r.signature,'附件或摘录已修改');
+        const updates=r.rows.map(row=>{
+          const item=row.note?s.notes.find(n=>n.key===row.key):s.pdfs.find(a=>a.key===row.pdf)?.getAnnotations().find(v=>v.key===row.key);
+          check(item?.id===row.id&&item.isEditable()&&!item.deleted&&Array.isArray(editors)&&
+            !editors.some(e=>(e.itemID||e._item?.id)===row.id),'笔记已打开或内容不可编辑');
+          const matches=(text,comment)=>row.note?item.getNote()===text:
+            item.annotationPosition===row.position&&item.annotationText===text&&(item.annotationComment||'')===comment;
+          if(reverse&&r.status==='prepared'&&matches(row.before,row.commentBefore))return null;
+          check(reverse?matches(row.after,row.commentAfter):matches(row.before,row.commentBefore),'摘录已修改，停止覆盖');
+          return {item,row,matches};
+        });
+        for(const v of updates.filter(Boolean)){
+          const {item,row,matches}=v;
+          const text=reverse?row.before:row.after,comment=reverse?row.commentBefore:row.commentAfter;
+          if(row.note)item.setNote(text);
+          else{item.annotationText=text;item.annotationComment=comment;}
+          await item.save();await item.loadAllData(true);
+          check(matches(text,comment),'纠错回读不一致');
+        }
+      });
+      r.status=reverse?'restored':'committed';await write(r);
+      return {journal:r.id,count:r.count};
+    });
+  }
+  async function applyCorrections(token,confirm){
+    const r=changes.get(token);changes.delete(token);
+    check(r&&Date.now()-r.at<600000&&await confirm({count:r.count,parent:r.parent.key})===true,'未确认或预览已过期');
+    return changeExcerpts(r,false);
   }
   async function applySet(token,options,confirm,stop=()=>false){
     const p=sets.get(token);sets.delete(token);
@@ -731,6 +856,8 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
       if(!/[\\/][a-f0-9-]{36}\.json$/.test(path))continue;
       try{
         const r=await IOUtils.readJSON(path);
+        if(r.schema===5&&r.kind==='correction'&&r.scope===scope(libraryID))
+          list.push({id:r.id,title:r.title,at:r.at,status:r.status,correction:true,count:r.count});
         if(r.schema===4&&r.kind==='reading'&&r.scope===scope(libraryID)&&r.status!=='aborted')
           list.push({id:r.id,title:r.title,at:r.at,status:r.status,reading:true,count:r.count,key:r.key,native:r.copies.length});
         if(r.schema===3&&r.kind==='links'&&r.scope===scope(libraryID)&&r.status!=='aborted')
@@ -1174,6 +1301,10 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
   }
   async function undo(id){
     const r=await IOUtils.readJSON(pathFor(id));
+    if(r.schema===5&&r.kind==='correction'){
+      check(r.id===id&&r.scope===scope(libraryID)&&['prepared','committed'].includes(r.status));
+      return changeExcerpts(r,true);
+    }
     if(r.schema===4&&r.kind==='reading')return undoSet(id,r);
     if(r.schema===3&&r.kind==='links'){
       check(r.id===id&&r.scope===scope(libraryID)&&['committed','prepared'].includes(r.status));
@@ -1323,5 +1454,5 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     }
     await engine.save();
   }
-  return {preferred,reviewSet,applySet,scan,scanLinks,analyze,migrate,repairLinks,apply,history,undo,restoreCaches,setAuto,reconcile,tick};
+  return {previewCorrections,applyCorrections,preferred,reviewSet,applySet,scan,scanLinks,analyze,migrate,repairLinks,apply,history,undo,restoreCaches,setAuto,reconcile,tick};
 };
