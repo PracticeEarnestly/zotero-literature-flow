@@ -20,13 +20,21 @@ var LFCore = (() => {
   function auxiliary(c){
     let path=String(c.url||'').split(/[?#]/)[0];
     try{path=decodeURIComponent(path);}catch{return true;}
-    return [c.name,c.filename,path].some(v=>supplementaryPDF(v)||
+    const filenames=[];
+    for(const m of String(c.url||'').matchAll(/[?&](?:file|filename|download)=([^&#]+)/ig)){
+      try{const v=decodeURIComponent(m[1]);if(/\.pdf$/i.test(v))filenames.push(v);}catch{return true;}
+    }
+    return [c.name,c.filename,path,...filenames].some(v=>supplementaryPDF(v)||
       /(?:^|[_.\s/-])(?:s\d{3,4}(?=\.pdf$)|sm|data[_-]?sheet[_-]?\d+|additional[_ -]?file[_ -]?\d*|peer[_ -]review[_ -]file|supplementary[_ -](?:figure|table|data)\d*|suppinfo|suppl\d*|dc\d+)(?:[_.\s/-]|$)|\/doi\/suppl\/|\/supplementary[-_]materials?\/|\/bin\/[^/]*_esm\.pdf|补充(?:图|表|文件)|同行评审/i.test(v||''));
   }
   // Filename hints may exclude a supplement, but never prove publication.
+  function auxiliaryHead(text){
+    if(/^\s*S\d+\s+/i.test(text||'')&&/\b(?:supporting information|supplementary (?:materials?|information))\b/i.test(text.slice(0,1500)))return true;
+    return /^\s*(?:(?:page\s*)?\d{1,3}\s+)?(?:suppl(?:ement(?:ary|al)?)?\.?\s+(?:information|materials?|figures?|tables?|data|appendix|methods?)|supporting (?:information|materials?)|(?:table|figure|fig\.?)\s+S\d+[.:]|peer review file|reporting summary|补充(?:材料|信息|图|表))/i.test(String(text||'').slice(0,350));
+  }
   function edition(c,title,doi){
     const text=(c.text||'').slice(0,4500),head=text.slice(0,1500);
-    const excluded=auxiliary(c)||
+    const excluded=auxiliary(c)||auxiliaryHead(head)||
       /^\s*(?:\d{1,3}|S\d{1,3})?\s*(?:table\s+S\d+[.:]|fig(?:ure)?\.?\s+S\d+[.:]|support(?:ing)? information)|(?:^|\n)\s*(?:supplement(?:ary|al)?\s+(?:data|material|information|figure|table|appendix)|(?:supporting|support) information|description of additional supplementary files|peer review file|reporting summary|correction to|erratum|corrigendum|retraction[: ]|补充(?:材料|资料)|勘误)/i.test(head);
     const disclaimer=/\b(?:accepted for publication.{0,190}not (?:yet )?been through|differences between this version and the version of record|prior to (?:copyediting|typesetting)|not the version of record)\b/i.test(head.replace(/\s+/g,' '));
     const draft=disclaimer||/\b(?:accepted[\s-]+(?:article(?!\s+(?:online|published))|manuscript|version)|author(?:'s)?[\s-]+manuscript|pre[\s-]?print|uncorrected proof|journal pre-proof|not peer reviewed)\b|录用稿|预印本|作者手稿/i.test(head);
@@ -733,9 +741,53 @@ var LFCore = (() => {
   const dependencyMatches=(v,id)=>stageIdentity(v)===id || v.note.key===id || v.note.record?.originKey===id;
   // Old Butler summaries predate the data availability contract. Recognition
   // is read-only: it is never a source of data tags or a licence to retire a note.
+  function sameHeading(heading,title){
+    const norm=s=>visible(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+    const h=norm(heading),t=norm(title);
+    if(h===t&&/^\p{Script=Han}{6,}$/u.test(t)&&/(规范|指南|共识)$/.test(t))return true;
+    return h.length>=15&&(h===t||h.length>=55&&/(?:\.\.\.|…)\s*$/.test(heading)&&t.startsWith(h));
+  }
+  function structuredButler(note,item){
+    const tags=note.tags||[];
+    if(!tags.includes('AI-Generated')||tags.some(t=>['AI-Butler-Chat','LF:Archive','LF:Combined','LF:Note','AI-DeepRead'].includes(t)))return '';
+    const body=visible(note.html).trim(),lines=body.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+    const first=lines.shift();
+    const byline=/^📄\s*论文结构化总结笔记$/.test(first);
+    const title=byline?lines.shift()?.match(/^论文标题[：:]\s*(.+)$/)?.[1]:first?.match(/^AI (?:管家|总结)\s*[-–—]\s*(.+)$/)?.[1];
+    if(/thinking process|chain of thought|<\/?think>|思考过程|推理过程|^analysis:/im.test(body))return '';
+    if(!title||!sameHeading(title,item.title)||/生成失败|无法生成|无法获取全文|后续追问|^error\b|\[L[123]\]|DATA_AVAILABILITY|SUMMARY\s*[:：]|ZOTERO_TAGS_JSON/im.test(body))return '';
+    if(!byline&&!/^AI 总结/.test(body)&&!note.html.includes('AI_BUTLER_LLM_BLOCK_BEGIN::v1::llm-summary-')&&
+       !(lines.some(l=>/^AI 来源/.test(l))&&/论文结构化总结笔记/.test(body)))return '';
+    const text=lines.filter(l=>!/^AI 来源/.test(l)).join('\n');
+    if(lines.length<7)return '';
+    // Older review and guideline templates have lists instead of experiment sections.
+    const sections=(note.html.match(/<h[1-6]\b/gi)||[]).length,bullets=(note.html.match(/<li\b/gi)||[]).length;
+    if(sections>=5&&bullets>=3&&(text.match(/\p{Script=Han}/gu)||[]).length>=230&&
+       lines.filter(l=>(l.match(/\p{Script=Han}/gu)||[]).length>=18).length>=4&&
+       /论文.{0,8}(?:总结|概览)|核心(?:内容)?(?:摘要|概括|概览|概述)|这篇(?:论文|综述|文章|专家共识)|本文|本研究/.test(text.slice(0,550)))return text;
+    if(text.replace(/[^\p{L}\p{N}]/gu,'').length<500)return '';
+    const signals=[/研究背景|动机|现状|挑战|知识空白/,/研究方法|技术路线|研究设计|实验设计|数据来源|研究策略/,/结果|发现|关键证据|主要结论/,/结论|创新|贡献|意义|启示/,/局限|不足|展望|未来/];
+    if(signals.filter(re=>re.test(text)).length<3||!signals[2].test(text))return '';
+    if(!/论文.{0,6}(?:总结|概括|摘要)|核心(?:内容)?(?:摘要|概括|概述)|本文|本研究|这篇(?:论文|综述)|该研究/.test(text.slice(0,450)))return '';
+    return text;
+  }
   function historicalSummaries(note,item) {
     const tags=note.tags||[],text=visible(note.html);
     if(tags.includes('LF:Archive')||tags.includes('AI-Butler-Chat'))return [];
+    const structured=structuredButler(note,item);
+    if(structured)return [structured];
+    // Some early Butler summaries have no SUMMARY: line. Match the
+    // autogenerated title and a complete structured Chinese abstract.
+    if(tags.includes('AI-Generated')&&tags.includes('AI-Summary')&&!tags.includes('LF:Note')&&!tags.includes('LF:Combined')){
+      const first=text.trim().split(/\r?\n/,1)[0].match(/^AI 总结\s*[-–—]\s*(.+)$/);
+      const compact=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+      const title=compact(first?.[1]),full=compact(item.title);
+      if(title.length>=24&&(title===full||title.length>=60&&/(?:\.\.\.|…)\s*$/.test(first[1])&&full.startsWith(title))){
+        const summary=text.match(/^\s*核心内容概括[：:]\s*([^\r\n]+)/m)?.[1]?.trim();
+        if(summary&&compact(summary).length>=80&&!/生成失败|无法生成|^error\b/i.test(summary)&&
+           /论文总结笔记[：:][\s\S]+核心内容概括[：:][\s\S]+一、\s*研究背景[\s\S]+二、\s*研究方法[\s\S]+三、\s*(?:关键|主要)实验结果[\s\S]+四、\s*论文[\s\S]+五、\s*局限性[\s\S]+\S/.test(text))return [summary];
+      }
+    }
     if(tags.includes('LF:Note')||tags.includes('LF:Combined')){
       const rs=records(note);
       if(!tags.includes('LF:Combined')||!tags.includes('LF:Note')||!item.tags.includes('AI:L1')||
@@ -762,7 +814,10 @@ var LFCore = (() => {
         stage === 'L1' && (n.tags || []).some(t => ['AI-Generated','AI-Summary'].includes(t))
       ));
       const found = notes.map(n => ({...n, record:records(n).find(r=>r.stage===stage)})).filter(n => n.record ? n.record.stage === stage && n.record.parent === item.key && n.record.scope === item.scope : legacy.get(n.key).includes(stage) || stage==='L1' && historical.get(n.key).length);
-      const active = found.filter(n => !found.some(other=>other.key!==n.key&&(other.record?.previous||[]).includes(n.key)));
+      let active = found.filter(n => !found.some(other=>other.key!==n.key&&(other.record?.previous||[]).includes(n.key)));
+      // A local L1 reading choice never hides a second L2/L3 or edits a source.
+      if(stage==='L1'&&active.length>1&&item.l1Choice&&active.some(n=>n.key===item.l1Choice))
+        active=active.filter(n=>n.key===item.l1Choice);
       const known = history.filter(t => t.parent === item.key && t.scope === item.scope && t.stage === stage && t.status === 'completed');
       const deleted = !active.length && known.some(t => t.noteKey && !notes.some(n => n.key === t.noteKey));
       result[stage] = active.length > 1 ? {state:'conflict',notes:active} : active.length === 1 ? {state:'complete', note:active[0], shared:!active[0].record} : {state:deleted ? 'deleted' : unknown || partial || item.tags.includes('AI:' + stage) ? 'review' : 'missing'};
@@ -812,6 +867,63 @@ var LFCore = (() => {
   const recordHTML=record=>'<span data-lf-record="'+escape(JSON.stringify(record))+'">\u200b</span>';
   function render(text, record, title) {
     return '<div><h3>[Literature Flow] '+record.stage+' · '+escape(title)+'</h3>'+renderBody(text,record)+recordHTML(record)+'</div>';
+  }
+  // Manual decisions are event driven. A clock tick or a restart is not consent.
+  const decision=reason=>/^(?:waiting-(?:reading-only|reading-review|main-pdf-selection|fulltext-too-long)|review-(?!pdf-repair-))/.test(reason||'');
+  function patchable(response,stage,pack){
+    if(!['L2','L3'].includes(stage)||response?.finish!=='stop')return [];
+    const text=cleanResponseText(response);
+    const section=pack.stages[stage].sections;
+    const body=text.split('ZOTERO_TAGS_JSON_START')[0];
+    const gaps=missingSections(body,section);
+    if(!gaps.length||gaps.length>3||gaps.length>=section.length/2)return [];
+    // Require a valid tag block and a unique, ordered outline. Only absent
+    // headings can be inserted, never replace an existing paragraph.
+    try{validate(response,stage,pack);}catch(e){if(e.message!=='output-missing-sections')return [];}
+    const headings=[...body.matchAll(/^#{1,6}\s+(.+)$/gm)].map(m=>sectionName(m[1]));
+    const names=section.map(sectionName);
+    const sequence=headings.filter(h=>names.includes(h));
+    if(sequence.join('|')!==names.filter(n=>!gaps.some(g=>sectionName(g)===n)).join('|'))return [];
+    return gaps;
+  }
+  function fillSections(response,stage,pack,fragment){
+    const gaps=patchable(response,stage,pack);
+    const lines=cleanResponseText(fragment).split(/\r?\n/),parts=new Map();
+    let key;
+    if(!gaps.length||fragment.finish!=='stop'||/ZOTERO_TAGS_JSON|LF_RECORD|<\/?(?:think|analysis|reasoning)|```/i.test(lines.join('\n')))throw Error('output-invalid-patch');
+    for(const line of lines){
+      const heading=line.match(/^## (.+)$/);
+      if(heading){
+        key=heading[1].trim();
+        if(!gaps.includes(key)||parts.has(key))throw Error('output-invalid-patch');
+        parts.set(key,[]);
+      }else if(/^\s*#/.test(line)||!key)throw Error('output-invalid-patch');
+      else parts.get(key).push(line);
+    }
+    let text=cleanResponseText(response);
+    const names=pack.stages[stage].sections;
+    for(const name of gaps){
+      const body=parts.get(name)?.join('\n').trim();
+      if(!body||!/[\p{L}\p{N}]/u.test(body))throw Error('output-invalid-patch');
+      const later=names.slice(names.indexOf(name)+1).map(sectionName);
+      const pos=[...text.matchAll(/^#{1,6}\s+(.+)$/gm)].find(m=>later.includes(sectionName(m[1])))?.index??text.indexOf('ZOTERO_TAGS_JSON_START');
+      if(pos<0)throw Error('output-invalid-patch');
+      text=text.slice(0,pos)+'\n## '+name+'\n'+body+'\n\n'+text.slice(pos);
+    }
+    const result={...response,text};
+    validate(result,stage,pack);
+    return result;
+  }
+  function repeatedStage(a,b){
+    const body=s=>String(s).normalize('NFKC').toLowerCase().replace(/^\s*(?:#|DATA_).*$/gm,'').replace(/[^\p{L}\p{N}]/gu,'');
+    const x=body(a),y=body(b);
+    if(Math.min(x.length,y.length)<240||Math.min(x.length,y.length)<0.72*Math.max(x.length,y.length))return false;
+    const grams=s=>new Set(Array.from({length:s.length-15},(_,i)=>s.slice(i,i+16)));
+    const A=grams(x),B=grams(y);
+    if(Math.min(A.size,B.size)<100)return false;
+    let same=0;
+    for(const g of A)if(B.has(g))same++;
+    return same>=0.90*Math.max(A.size,B.size);
   }
   const retryReview=t=>t.status==='waiting'&&['review-source-changed','review-interrupted-request','review-saved-response-missing'].includes(t.reason);
   const transient=code=>/^(network-[a-z-]+|http-(408|429|5\d\d))$/.test(code);
@@ -880,6 +992,12 @@ var LFCore = (() => {
         if (changed || newItem || resumeExcluded) await this._plan(item,target(r),'automatic',false, true);
       });
     }
+    wakeReading(key){
+      for(const t of this.state.tasks)if(t.scope+'/'+t.parent===key&&t.status==='waiting'&&
+          /^(waiting-(reading-only|reading-review|main-pdf-selection|prerequisite)|review-(auxiliary|pdf-binding-missing|prerequisite))$/.test(t.reason)){
+        t.nextAt=0;t.lastCheckedAt=0;t.reason='waiting-source-update';
+      }
+    }
     audit(item) {
       const key=item.scope+'/'+item.key, firstSeen=this.state.firstSeenAt[key];
       const level=target(rating(item.extra,item.tags,this.state.tagAdapter));
@@ -887,6 +1005,7 @@ var LFCore = (() => {
       const found=inspect(item,this.pack,tasks),missing=[],issues=[];
       const recent=firstSeen!=null && firstSeen>=this.state.enabledAt && firstSeen>=this.p.now()-30*86400000;
       if(!item.writable||item.deleted||item.autoExcluded)issues.push('excluded');
+      if(this.state.readingCopies?.[key]?.analysis==='hold')issues.push('仅读保护');
       if(!level)issues.push('rating');
       for(const stage of stages.slice(0,level)){
         const state=found[stage].state;
@@ -944,7 +1063,7 @@ var LFCore = (() => {
         await this.save();return true;
       });
     }
-    async _plan(item, level, mode, regenerate, revive, gapsOnly=false) {
+    async _plan(item, level, mode, regenerate, revive, gapsOnly=false, backfill=null) {
       if (!this.canRun() || !item.writable || item.deleted) return;
       const found=inspect(item,this.pack,this.state.tasks);
       if (mode === 'automatic' && !gapsOnly) for (const t of this.state.tasks) {
@@ -970,6 +1089,7 @@ var LFCore = (() => {
         if(mode==='automatic'&&this.state.reviveCancelledOnPDF===false&&t?.status==='cancelled'&&t.reason==='user')break;
         if (!t) {
           t={id:this.p.uuid(),logical,scope:item.scope,parent:item.key,itemID:item.id,stage,revision,mode,previous:force && old.note ? [old.note.key] : [],status:'queued',generation:0,attempts:0,contract:this.pack.id};
+          if(backfill)t.backfill=backfill;
           this.state.tasks.push(t);
         } else if (t.status==='failed' && (mode==='automatic'||t.response)) break;
         else if (revive && ['failed','cancelled'].includes(t.status)) {t.archived=false;t.status='queued';t.reason='explicit-retry';t.generation++;t.attempts=0;t.nextAt=0;t.mode=mode;delete t.response;delete t.cachedOnly;delete t.wrongStageRetries;}
@@ -1008,6 +1128,8 @@ var LFCore = (() => {
           if(action==='cancel' && !['completed','cancelled'].includes(t.status)){
             t.status='cancelled';t.reason='user';t.generation++;count++;
           }else if(action==='refresh' && t.status==='waiting' && /^(waiting-|review-pdf-repair-)/.test(t.reason||'')){
+            if(t.reason==='waiting-reading-only'||t.pdfRetryAt>this.p.now())continue;
+            if(decision(t.reason))t.reason='waiting-source-update';
             delete t.holdForPDF;t.nextAt=0;t.lastCheckedAt=0;count++;
           }else if(action==='revalidate' && (t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed') && t.response){
             t.status='queued';t.reason='checking-saved-response';t.cachedOnly=true;t.nextAt=0;count++;
@@ -1036,12 +1158,27 @@ var LFCore = (() => {
       }
       gate.until=0;await this.save();return this.canRun();
     }
+    async validateSaved(t,envelope){
+      const output=validate(envelope.response,t.stage,this.pack);
+      for(const id of envelope.dependencies||[]){
+        const prev=this.state.tasks.find(x=>x.scope===t.scope&&x.parent===t.parent&&x.status==='completed'&&
+          x.stage!==t.stage&&x.response&&'lf-task:'+x.id+':'+x.revision===id);
+        if(!prev)continue;
+        const source=await this.p.readResponse(prev.response);
+        if(source?.response&&repeatedStage(output.text,cleanResponseText(source.response).split('ZOTERO_TAGS_JSON_START')[0]))
+          throw Error('output-repeated-stage');
+      }
+      return output;
+    }
     async step() {
       if (this.busy || !this.canRun()) return false;
       this.busy=true;
       let t, generation;
       try {
-        const due=t=>!(t.mode==='automatic'&&this.state.resumePDF===false&&t.holdForPDF)&&!['review-interrupted-request','review-saved-response-missing'].includes(t.reason)&&['queued','running','waiting','ready_to_commit'].includes(t.status) && (!t.nextAt || t.nextAt<=this.p.now());
+        const parked=new Set(this.state.tasks.filter(t=>t.status==='waiting'&&decision(t.reason))
+          .map(t=>t.scope+'/'+t.parent+'/'+t.stage));
+        const due=t=>!(t.status==='waiting'&&(decision(t.reason)||t.reason==='waiting-prerequisite'&&
+          stages.slice(0,stages.indexOf(t.stage)).some(stage=>parked.has(t.scope+'/'+t.parent+'/'+stage))))&&!(t.mode==='automatic'&&this.state.resumePDF===false&&t.holdForPDF)&&!['review-interrupted-request','review-saved-response-missing'].includes(t.reason)&&['queued','running','waiting','ready_to_commit'].includes(t.status) && (!t.nextAt || t.nextAt<=this.p.now());
         const candidates=this.state.tasks.filter(t=>due(t)&&(t.cachedOnly||t.response||!(this.state.service.until>this.p.now())));
         // Pick the least recently checked task so a short retry interval cannot
         // keep the head of a large waiting queue from ever reaching later work.
@@ -1069,7 +1206,7 @@ var LFCore = (() => {
         if(!envelope) {
           if(t.cachedOnly||t.response)throw new Error('review-saved-response-missing');
           if(!await this.serviceReady()||!this.valid(t,item,generation))return true;
-          const input=await this.p.input(item,t.stage,this.pack,()=>this.valid(t,item,generation));
+          const input=t.backfill?await this.p.backfillInput(t,item):await this.p.input(item,t.stage,this.pack,()=>this.valid(t,item,generation));
           if(!input.complete || !input.text) throw new Error('waiting-fulltext');
           if(input.text.length>this.pack.maxInputChars) throw new Error('waiting-fulltext-too-long');
           if(!this.valid(t,await this.p.get(t.itemID),generation)) return true;
@@ -1096,14 +1233,15 @@ var LFCore = (() => {
             }
             throw error;
           }finally{attempt.ms=Math.max(0,this.p.now()-attempt.at);}
-          envelope={response,input,generation,contract:this.pack.id,dependencies:dependencies.map(s=>stageIdentity(found[s]))};
+          envelope={response,input,generation,stage:t.stage,task:t.id,generatedAt:attempt.at,model:response?.model||this.p.model?.(),contract:this.pack.id,dependencies:dependencies.map(s=>stageIdentity(found[s]))};
           // Persist before validation. A startup recovery also discovers this deterministic path.
           const path=await this.p.writeResponse(t.id,generation,envelope);
           if(!this.valid(t,await this.p.get(t.itemID),generation)) return true;
           t.response=path;await this.save();
         }
+        if(envelope.task&&envelope.task!==t.id||envelope.stage&&envelope.stage!==t.stage||!Array.isArray(envelope.dependencies)||envelope.dependencies.length!==dependencies.length)throw Error('review-response-generation');
         if(envelope.generation!==generation || envelope.contract!==this.pack.id) throw new Error('review-response-generation');
-        const output=validate(envelope.response,t.stage,this.pack);
+        const output=await this.validateSaved(t,envelope);
         await this.serial(async()=>{
           item=await this.p.get(t.itemID);
           if(!this.valid(t,item,generation))return;
@@ -1111,12 +1249,21 @@ var LFCore = (() => {
           if((item.notes||[]).some(n=>records(n).some(r=>r.task===t.id))) {t.status='completed';t.noteKey=item.notes.find(n=>records(n).some(r=>r.task===t.id)).key;await this.save();return;}
           if(dependencies.some((s,i)=>found[s].state!=='complete' || !dependencyMatches(found[s],envelope.dependencies[i]))) throw new Error('review-dependency-changed');
           if(t.revision===0 && found[t.stage].state!=='missing' || t.revision>0 && !['complete','deleted','missing'].includes(found[t.stage].state)) throw new Error('review-concurrent-note');
-          const currentInput=await this.p.input(item,t.stage,this.pack,()=>this.valid(t,item,generation));
+          const currentInput=t.backfill?await this.p.backfillInput(t,item):await this.p.input(item,t.stage,this.pack,t.cachedOnly?undefined:()=>this.valid(t,item,generation));
           if(!comparableInput(currentInput,envelope.input)) throw new Error('review-source-changed');
           t.status='ready_to_commit';await this.save();
           const record={stage:t.stage,revision:t.revision,task:t.id,parent:t.parent,scope:t.scope,prompt:this.pack.id,source:envelope.input.mode,created:new Date(this.p.now()).toISOString(),previous:t.previous};
+          t.provenance={model:String(envelope.model||envelope.response?.model||'').slice(0,150),
+            prompt:envelope.contract,at:envelope.generatedAt||t.calls?.find(c=>c.generation===generation)?.at,pdf:envelope.input.pdfKey,mode:envelope.input.mode,
+            attachment:envelope.input.attachmentKey,selection:envelope.input.pdfSelection,characters:envelope.input.text?.length,
+            patch:!!envelope.patch};
           t.noteKey=await this.p.commit(item,render(output.text,record,item.title),['AI:'+t.stage,...output.tags],()=>this.valid(t,item,generation));
-          t.status='completed';t.reason='';await this.save();
+          t.status='completed';t.reason='';
+          for(const next of this.state.tasks)if(next.scope===t.scope&&next.parent===t.parent&&
+              next.status==='waiting'&&next.reason==='review-prerequisite'&&stages.indexOf(next.stage)>stages.indexOf(t.stage)){
+            next.reason='waiting-prerequisite';next.nextAt=0;
+          }
+          await this.save();
         });
         return true;
       } catch(e) {
@@ -1132,6 +1279,7 @@ var LFCore = (() => {
         }
         // Only controlled reason codes are persisted; never server bodies or credentials.
         t.reason=/^(waiting|review|output|network|http)-[a-zA-Z0-9-]+/.exec(reason)?.[0] || 'internal-error';
+        if(t.backfill&&/^(?:waiting-|review-)/.test(t.reason)&&t.reason!=='waiting-prerequisite'&&t.reason!=='review-interrupted-request')t.reason='review-history-changed';
         if(t.mode==='automatic' && /^waiting-(pdf|local-pdf)$/.test(t.reason)) t.holdForPDF=true;
         const retry=transient(t.reason);
         t.status=/^(waiting|review)-/.test(t.reason) || retry && t.attempts<3 ? 'waiting' : 'failed';
@@ -1141,6 +1289,7 @@ var LFCore = (() => {
           if(t.attempts===3)t.status='waiting';
         }
         t.nextAt=this.p.now()+(retry ? Math.min(300000,10000*2**t.attempts) : 30000);
+        if(decision(t.reason))delete t.nextAt;
         if(t.reason==='waiting-pdf-repaired')t.nextAt=0;
         if(/^review-pdf-repair-/.test(t.reason))t.nextAt=this.p.now()+15*60*1000;
         if(/^waiting-pdf-repair-(network|incomplete|delivery|quota|login)$/.test(t.reason)&&Number.isSafeInteger(e.pdfRetryAt))
@@ -1172,6 +1321,6 @@ var LFCore = (() => {
       await this.save();
     }
   }
-  return {letterSlice,versionWarnings,glyphEvidence,quoteRisks,embeddedSelection,readingPlan,readingRole,embeddedQuote,embeddedArchived,stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,linkPages,linkIdentity,linkCandidates,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
+  return {sameHeading,structuredButler,decision,patchable,fillSections,repeatedStage,auxiliaryHead,letterSlice,versionWarnings,glyphEvidence,quoteRisks,embeddedSelection,readingPlan,readingRole,embeddedQuote,embeddedArchived,stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,linkPages,linkIdentity,linkCandidates,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
 })();
 if (typeof module !== 'undefined') module.exports = LFCore;

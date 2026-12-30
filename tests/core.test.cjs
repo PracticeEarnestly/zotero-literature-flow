@@ -457,3 +457,59 @@ test('publisher supplement number is excluded while similarly named primary PDFs
  assert.equal(C.supplementaryPDF('suppression of inflammation.pdf'),false);
  assert.equal(C.supplementaryPDF('Watad et al_2020_Normal human enthesis.pdf'),false);
 });
+
+test('reading-only and decision waits survive timers and recover only after source confirmation',async()=>{
+ const f=fixture();await f.e.plan(f.item,2);
+ const input=f.p.input;let checks=0;
+ f.p.input=async()=>{checks++;throw Error('waiting-reading-only');};
+ await drain(f,8);await f.e.recover();await drain(f,4);
+ assert.equal(checks,1);assert.equal(f.calls,0);
+ const [t]=f.e.state.tasks;
+ assert.equal(await f.e.taskAction([t.id],'refresh'),0);
+ f.p.input=input;f.e.wakeReading('user:123/PAPER001');await drain(f);
+ assert.equal(f.commits,2);
+});
+test('supplement markers in file query arguments, names and first lines are conservative',()=>{
+ for(const filename of ['SI_001.pdf','additional-file-1.pdf','补充表1.pdf','reporting-summary.pdf','suppinfo1.pdf']){
+  assert(C.auxiliary({filename}));assert(C.auxiliary({url:'https://example.org/view?file='+encodeURIComponent(filename)}));
+ }
+ assert(C.auxiliaryHead('Supplemental Figure 2. Data'));
+ assert(!C.auxiliaryHead('Results are shown in Supplemental Figure 2.'));
+});
+test('limited patch accepts only absent sections and keeps prior prose and tags',()=>{
+ const orig=output('L3'),head='## Main Findings\nEvidence from the paper.';
+ const x={...orig,text:orig.text.replace(head,'')};
+ assert.deepEqual(C.patchable(x,'L3',pack),['Main Findings']);
+ const fixed=C.fillSections(x,'L3',pack,{finish:'stop',text:'## Main Findings\nA finding.'});
+ assert(C.validate(fixed,'L3',pack).text.includes('A finding.'));
+ assert.equal(fixed.text.split('ZOTERO_TAGS_JSON_START')[1],orig.text.split('ZOTERO_TAGS_JSON_START')[1]);
+ assert(!x.text.includes('A finding.'));
+ for(const text of ['## Main Findings\nNew\n## Review Role\nOther','## Main Findings\nZOTERO_TAGS_JSON_START','## Main Findings\n','## Review Role\nNo']){
+  assert.throws(()=>C.fillSections(x,'L3',pack,{text,finish:'stop'}));
+ }
+ assert.deepEqual(C.patchable({...x,finish:'length'},'L3',pack),[]);
+ assert.deepEqual(C.patchable({...orig,text:orig.text.replace(head,'## Main Findings')},'L3',pack),[]);
+});
+test('near-identical long stage output is detected across changed headings',()=>{
+ const text=Array.from({length:130},(_,i)=>'Statement '+i+' about the original paper.').join(' ');
+ assert(C.repeatedStage('# Overview\n'+text,'## Findings\n'+text+' Short addition.'));
+ assert(!C.repeatedStage(text,'# Findings\nA different summary.'));
+});
+test('structured Butler classification checks title, body, provenance and chat exclusions',()=>{
+ const title='Identification of patterns in a large descriptive observational dataset';
+ const n={key:'PAST',tags:['AI-Generated'],html:'AI 总结 - '+title+'\n论文总结笔记\n本文'+('结构化的内容'.repeat(100))+'\n研究背景\n研究方法\n重要发现\n局限性\n结论'};
+ const item=paper({title,notes:[n]});
+ assert.equal(C.inspect(item,pack).L1.historical,true);
+ assert.equal(C.protectedSummary(n,item,pack),true);
+ for(const bad of [{...n,tags:['AI-Butler-Chat','AI-Generated']},{...n,html:n.html.replace('Identification','Misidentification')},{...n,html:n.html+'\n生成失败'},{...n,html:n.html.slice(0,100)}])
+  assert.equal(C.structuredButler(bad,item),'');
+});
+test('Chinese guideline reviews require exact title and substantive structure, never drafts',()=>{
+ const title='强直性脊柱炎诊疗规范',html='<h2>AI 总结 - '+title+'</h2><p>这篇论文是综述。</p>'+('<h3>要点</h3><li>'+'旧版指南报告已有证据。'.repeat(6)+'</li>').repeat(5);
+ const n={html,tags:['AI-Generated']};
+ assert(C.structuredButler(n,{title}));
+ assert(!C.structuredButler(n,{title:'不同诊疗规范'}));
+ assert(!C.structuredButler({...n,html:html+'Thinking process:'},{title}));
+ assert(!C.structuredButler({...n,html:html.replaceAll('li','p')},{title}));
+ assert(C.auxiliaryHead('S1\nA paper title\nSupporting Information\nTable S1.'));
+});

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 // Private personal-library snapshot. Never include credentials, note contents,
 // provider response bodies, model prompts, file paths or executable commands.
-var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTimeout,dir,engine,scope,uuid,ft,hash,act,isFilePDF}){
+var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTimeout,dir,engine,scope,uuid,ft,hash,act,isFilePDF,decision=()=>false}){
   const file=name=>PathUtils.join(dir,name);
   const library=()=>Zotero.Libraries.userLibraryID;
   const owner=()=>scope(library());
@@ -30,7 +30,11 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
     function attachment(item){
       try{
       if(!files.has(item.id)){
-        const pdfs=item.getAttachments().map(lookup).filter(isFilePDF);
+        const attachments=item.getAttachments().map(lookup).filter(Boolean);
+        const pdfs=attachments.filter(isFilePDF);
+        const archives=attachments.filter(a=>!a.deleted&&a.attachmentContentType==='application/zip'&&/mineru/i.test(a.attachmentFilename||a.getField('title')));
+        const count=pdfs.filter(p=>archives.some(a=>(a.attachmentFilename||'').includes(p.key))).length;
+        files.set('cache/'+item.id,count?'主文 '+count:archives.length?'待核对':'未发现');
         files.set(item.id,!pdfs.length?'missing':pdfs.length>1?'multiple':pdfs[0].fileExistsCached?.()===false?'sync':'attached');
       }
       return files.get(item.id);
@@ -42,7 +46,9 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
       const live=!!item&&!item.deleted&&item.key===t.parent&&item.libraryID===library();
       const token=taskToken(identity,t);
       rows.push({pdf:live?attachment(item):null,key:t.parent,title:live?title(item,t.parent):t.parent,stage:t.stage,state:t.status,
-        id:t.id,generation:t.generation,token,available:live,archived:!!t.archived,reason:t.reason,pdfRetryAt:t.pdfRetryAt,fetchProblem:t.fetchProblem,hold:!!t.holdForPDF&&s.resumePDF===false,attempts:t.attempts,
+        id:t.id,generation:t.generation,token,available:live,
+        canRevalidate:!!t.response&&(t.status==='failed'&&/^output-/.test(t.reason)||t.status==='waiting'&&t.reason==='review-source-changed'),
+        decision:t.status==='waiting'&&decision(t.reason),nextAt:t.nextAt,mineru:live?files.get('cache/'+item.id):null,archived:!!t.archived,reason:t.reason,pdfRetryAt:t.pdfRetryAt,fetchProblem:t.fetchProblem,hold:!!t.holdForPDF&&s.resumePDF===false,attempts:t.attempts,
         history:t.history||[],calls:(t.calls||[]).map(c=>({at:c.at,result:c.result,ms:c.ms}))});
     }
     for(const e of module?.records?.()||[]){
@@ -52,7 +58,7 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
       const recordToken=pdfToken(identity,e),archived=s.pdfArchives?.[e.itemKey]===recordToken;
       const token=archived?hash('archived/'+recordToken):recordToken;
       rows.push({pdf:live?attachment(item):null,key:e.itemKey,title:live?title(item,e.itemKey):e.itemKey,id:'pdf/'+e.itemKey,
-        stage:'PDF',token,state:e.state,available:live,archived,
+        stage:'PDF',mineru:live?files.get('cache/'+item.id):null,token,state:e.state,available:live,archived,
         reason:e.verification==='review'?'review-pdf-identity':e.state==='failed'?(e.source==='zotero'?'native-missing':e.attachmentID?'pdf-download':'jlss-failed'):e.state,retryAfter:e.retryAfter,history:e.history||[]});
     }
     const recent=rows.flatMap(r=>r.calls||[]).sort((a,b)=>b.at-a.at)[0];
@@ -65,7 +71,7 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
   async function apply(request){
     if(!current()||busy||request.account!==owner()||!Array.isArray(request.tokens)||
       !request.tokens.length||request.tokens.length>5000||Math.abs(Date.now()-request.at)>60000||
-      !Number.isFinite(request.at)||!['cancel','retry','archive','restore','refresh'].includes(request.action))
+      !Number.isFinite(request.at)||!['cancel','retry','archive','restore','refresh','revalidate'].includes(request.action))
       throw Error('操作已失效或正在处理，请刷新');
     busy=true;
     try{
@@ -123,7 +129,7 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
         if(['done','completed'].includes(r.state)&&r.history.length>1)done.add(r.key);
         if(r.state==='failed')failed.add(r.key);
       }
-      if(!finished(r.state)&&!['waiting_quota','waiting_auth','review'].includes(r.state)&&at-stamp>=86400000)delayed.add(r.key);
+      if(!r.decision&&!finished(r.state)&&!['waiting_quota','waiting_auth','review'].includes(r.state)&&at-stamp>=86400000)delayed.add(r.key);
     }
     const repairs=new Set(rows.filter(r=>r.available && !r.archived && r.state==='waiting' &&
       /^review-pdf-repair-(limit|delivery)$/.test(r.reason)).map(r=>r.key));

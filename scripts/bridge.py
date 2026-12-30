@@ -30,7 +30,7 @@ def exchange(folder, request, wait=22):
     if any(abs(now - stamp) > 30000 for stamp in (snapshot['at'], request['at'])):
         return {'error': 'P520 状态已过期，请确认 Zotero 正在运行'}
     tokens = request['tokens']
-    if (request['action'] not in ('cancel', 'retry', 'refresh', 'archive', 'restore')
+    if (request['action'] not in ('cancel', 'retry', 'refresh', 'revalidate', 'archive', 'restore')
             or not re.fullmatch(r'[a-f0-9-]{36}', request['id'])
             or not isinstance(tokens, list) or not 1 <= len(tokens) <= 5000
             or len(set(tokens)) != len(tokens)

@@ -2,7 +2,7 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Literature Flow</title><meta charset="utf-8"/><link rel="stylesheet" href="panel.css"/></head>
 <body>
-<header><h1>Literature Flow <span class="eyebrow">0.25.1</span></h1>
+<header><h1>Literature Flow <span class="eyebrow">0.27.2</span></h1>
 <nav aria-label="工作流导航"><button id="jumpCenter">任务中心</button><button id="jumpFiles">全文与 PDF</button><button id="jumpAuto">自动处理</button><button id="jumpItems">所选文献</button></nav></header>
 <main>
 <section id="diagnosis" hidden="hidden"><h2>工作流诊断</h2><div id="diagnosticRows"></div>
@@ -17,11 +17,12 @@
 <button id="boardSelection">仅当前选择</button><button id="boardReset">重置筛选</button><button id="retryAll">重试筛选内全部失败</button><button id="archiveAll">归档筛选内已结束</button></div>
 </div><div class="buttons" id="boardBulk">
 <label class="inline"><input type="checkbox" id="boardCheck"/> 全选筛选结果</label><span id="boardCount" class="hint"></span>
-<button id="boardRetry" class="primary">重试失败</button><button id="boardCancel">取消进行中</button>
+<button id="safePick">勾选有已存结果的文献</button><button id="boardSaved" class="primary">恢复已存结果</button>
+<button id="boardRetry"  class="primary">重试失败</button><button id="boardCancel">取消进行中</button>
 <button id="boardRefresh">复查等待项</button><button id="boardArchive">归档记录</button><button id="boardRestore" hidden="hidden">恢复显示</button>
 </div>
 <p class="hint" id="boardHint">按篇选择，仅操作筛选内的阶段。点标题定位，点已完成的阅读阶段打开笔记。归档保留全部原始记录。</p>
-<div id="boardEmpty" hidden="hidden"></div><div class="tablewrap" id="boardScroll"><table id="boardTable"><thead><tr><th>选择</th><th>文献及原因</th><th>PDF</th><th>L1</th><th>L2</th><th>L3</th><th>操作</th></tr></thead><tbody id="boardRows"></tbody></table></div>
+<div id="boardEmpty" hidden="hidden"></div><div class="tablewrap" id="boardScroll"><table id="boardTable"><thead><tr><th>选择</th><th>文献及原因</th><th>PDF</th><th>MinerU</th><th>L1</th><th>L2</th><th>L3</th><th>操作</th></tr></thead><tbody id="boardRows"></tbody></table></div>
 <div id="boardPages" class="buttons" hidden="hidden"><button id="boardPrev">上一页</button><span id="boardPage"></span><button id="boardNext">下一页</button></div>
 <div id="boardInspector" hidden="hidden"><button id="boardClose">收起历史</button><pre class="problem-details" id="boardHistory"></pre></div>
 </section>
@@ -70,8 +71,12 @@
 <div class="buttons"><button id="exportConfig">导出共享配置</button><button id="importConfig">导入配置（重置待机）</button></div>
 </details></details></section>
 <section id="auditSection" hidden="hidden">
-<div class="queue-heading"><div><h2>工作流检查</h2><p id="auditHint" class="hint" role="status"></p></div><button id="checkGaps">检查遗漏</button></div>
-<div id="auditReport" hidden="hidden"><p id="auditSummary"></p><div id="auditList" class="problem-list"></div>
+<div class="queue-heading"><div><h2>工作流检查</h2><p id="auditHint" class="hint" role="status"></p></div><div class="buttons"><button id="checkGaps">近期遗漏</button><button id="wholeScan">全库只读巡检</button></div></div>
+<p id="historyProgress" class="hint" role="status"></p>
+<button id="stopHistory" hidden="hidden">停止后续批次</button>
+<div id="wholeReport" hidden="hidden"><p id="wholeSummary" role="status"></p><div class="buttons" id="wholeFilters"></div><div id="wholeRows" class="problem-list"></div>
+<div class="buttons"><button id="historyPlan" hidden="hidden">预览高评分历史缺项</button><button id="wholeMore">显示更多</button><button id="wholeFill">补齐下一批</button></div></div>
+<div id="auditReport"  hidden="hidden"><p id="auditSummary"></p><div id="auditList" class="problem-list"></div>
 <button class="primary" id="fillGaps" disabled="disabled">补齐可处理项</button></div>
 </section>
 <section id="problemSection" aria-labelledby="problemHeading">
@@ -135,7 +140,8 @@
 <div class="buttons"><button id="regenerate">重新生成指定级别…</button><button id="protect">创建旧 Note 保护副本…</button><button id="report">导出只读报告</button><button id="consolidate">整合并清理分散笔记…</button><button id="exportMarkdown">导出综合笔记 Markdown</button></div>
 <p id="summary" class="hint"></p><p class="hint">阅读／待机设备右键选择补齐任务时，请求及状态通过 Zotero 同步，可能延迟；本机不运行模型。</p><div class="tablewrap"><table><thead><tr><th>文献</th><th>评分</th><th>L1 / L2 / L3</th><th>自动规则</th><th>输入</th></tr></thead><tbody id="items"></tbody></table></div>
 <section id="mergePreviewSection" class="subsection" hidden="hidden"><h2>合并版本预览</h2><p id="mergePreviewSummary" class="hint"></p><div id="mergeProgress" class="progress-panel" hidden="hidden" role="status" aria-live="polite"><strong id="mergeProgressLabel">准备合并…</strong><progress id="mergeProgressBar" max="1" value="0"></progress><span id="mergeProgressCount" class="hint"></span></div><div class="tablewrap"><table><thead><tr><th>文献</th><th>级别</th><th>候选笔记</th><th>用于排序的时间</th><th>选择依据</th><th>处理结果</th></tr></thead><tbody id="mergePreviewRows"></tbody></table></div><div class="buttons"><button id="mergeApply" class="primary">确认合并并移入回收站</button><button id="mergeClose">关闭预览</button></div></section>
-<details><summary>PDF 附件与 MinerU 来源</summary><p class="hint">请选择单篇文献。显示本机文件和 Zotero 索引情况。来源绑定只保存在当前设备；如由 P520 执行，请在 P520 上绑定。页数覆盖不能证明 OCR 的科学准确性。</p><pre id="attachments"></pre><div class="grid"><label>主文 PDF<select id="pdfKey"></select></label><label>已有 Markdown/HTML（可留空）<select id="markdownKey"></select></label></div><button id="bind">确认来源并绑定</button><div class="grid"><label>MinerU 缓存 ZIP<select id="cacheKey"></select></label></div><div class="buttons"><button id="previewCache">检查缓存与页数</button><button id="importCache" disabled="disabled">确认导入并绑定全文</button></div><p id="cacheStatus" class="hint" role="status">缓存须包含同一文献及 PDF 的来源信息；原 PDF 和 ZIP 会保留。</p><p id="cacheProvenance" class="hint"></p><label id="cacheOverrideLabel" class="inline" hidden="hidden"><input id="cacheOverride" type="checkbox"/> 我已核对无内容记录的页面或未知页数，并确认仍要导入</label><details id="cacheExcerptSection" hidden="hidden"><summary>查看 OCR 正文摘录</summary><p class="hint">仅展示开头最多 12,000 个字符；请在确认前检查完整全文。</p><pre id="cacheExcerpt"></pre></details></details>
+<details><summary>PDF 附件与 MinerU 来源</summary><p class="hint">请选择单篇文献。显示本机文件和 Zotero 索引情况。来源绑定只保存在当前设备；如由 P520 执行，请在 P520 上绑定。页数覆盖不能证明 OCR 的科学准确性。</p><pre id="attachments"></pre><div class="grid"><label>附件角色（仅本机）<select id="roleFile"></select></label><label>用途<select id="fileRole"><option value="auto">自动识别</option><option value="published">正式主文</option><option value="manuscript">作者稿</option><option value="supplement">补充材料</option><option value="other">其他独立附件</option></select></label></div>
+<button id="setFileRole">保存附件角色</button><div class="grid"><label>主文 PDF<select id="pdfKey"></select></label><label>已有 Markdown/HTML（可留空）<select id="markdownKey"></select></label></div><button id="bind">确认来源并绑定</button><div class="grid"><label>MinerU 缓存 ZIP<select id="cacheKey"></select></label></div><div class="buttons"><button id="previewCache">检查缓存与页数</button><button id="importCache" disabled="disabled">确认导入并绑定全文</button></div><p id="cacheStatus" class="hint" role="status">缓存须包含同一文献及 PDF 的来源信息；原 PDF 和 ZIP 会保留。</p><p id="cacheProvenance" class="hint"></p><label id="cacheOverrideLabel" class="inline" hidden="hidden"><input id="cacheOverride" type="checkbox"/> 我已核对无内容记录的页面或未知页数，并确认仍要导入</label><details id="cacheExcerptSection" hidden="hidden"><summary>查看 OCR 正文摘录</summary><p class="hint">仅展示开头最多 12,000 个字符；请在确认前检查完整全文。</p><pre id="cacheExcerpt"></pre></details></details>
 </section>
 <p id="message" role="status" aria-live="polite"></p>
 <footer>插件更新由 Zotero 管理。停用插件后仍可阅读已保存的普通笔记。</footer>

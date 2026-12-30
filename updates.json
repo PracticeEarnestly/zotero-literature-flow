@@ -3,9 +3,9 @@
     "literatureflow@zotero.local": {
       "updates": [
         {
-          "version": "0.25.1",
-          "update_link": "https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.25.1/zotero-literature-flow-0.25.1.xpi",
-          "update_hash": "sha256:cd759521b7775df013cf085515d3816ae0d5a490fde7fe61d249f0470042bd8b",
+          "version": "0.27.2",
+          "update_link": "https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.27.2/zotero-literature-flow-0.27.2.xpi",
+          "update_hash": "sha256:141f0e71e14c481aed75b5e09a34cc2773c788401cdbbf399635bac6c4654ca1",
           "applications": {
             "zotero": {
               "strict_min_version": "9.0",

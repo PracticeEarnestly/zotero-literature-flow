@@ -114,6 +114,18 @@ async function testFlow(){
     await api.undoEdition(saved.journal);
     expect(!sample.getNotes().length&&(await review()).key===marked.key,'reading undo');
     r.embedded=true;
+    const beforeAudit=JSON.stringify((await api.queue()).tasks);
+    const inspection=await api.auditLibrary();
+    expect(inspection.checked>0&&inspection.eligible===0&&JSON.stringify((await api.queue()).tasks)===beforeAudit,'read-only audit');
+    r.inspected=inspection.checked;
+    const isolated=new Zotero.Item('note');
+    isolated.parentID=sample.id;isolated.libraryID=sample.libraryID;
+    isolated.setNote('<div><h3>[Literature Flow] L1 · Sample</h3><p>SUMMARY: Saved historical sentence.</p></div>');
+    for(const tag of ['LF:Note','LF:Separate','LF:Stage:L1','LF:Recovered'])isolated.addTag(tag);
+    await isolated.saveTx();
+    const proof=(await api.view({selection:[sample.id],collections:[]},false)).items[0];
+    expect(proof.levels.L1.state==='complete'&&proof.levels.L1.note===isolated.key,'standalone recovered note');
+    r.separate=true;
     panel.close();r.passed=true;
   }catch(e){r.error=String(e)+' '+String(e.stack).slice(0,450);}
   await IOUtils.writeUTF8(dir+'/check.json',JSON.stringify(r));

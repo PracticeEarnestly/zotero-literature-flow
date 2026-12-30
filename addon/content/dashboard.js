@@ -3,19 +3,20 @@
   const stages=['PDF','L1','L2','L3'];
   const states={...taskLabels,done:'已获取',waiting_auth:'等待登录',waiting_quota:'等待额度',native_search:'查找中',
     pending:'传递中',submitted:'已提交',downloading:'下载中',review:'需核对'};
-  const filters={active:'未结束',attention:'需处理',failed:'失败',waiting:'等待',finished:'已结束',all:'全部',archived:'已归档'};
-  const actions={retry:'重试失败',cancel:'取消未完成',refresh:'复查等待项',archive:'归档记录',restore:'恢复显示'};
-  const operations={retry:'boardRetry',cancel:'boardCancel',refresh:'boardRefresh',archive:'boardArchive',restore:'boardRestore'};
+  const filters={active:'未结束',running:'运行中',waiting:'自动等待',attention:'需处理',locked:'仅读保护',failed:'失败',finished:'已结束',all:'全部任务',archived:'已归档'};
+  const actions={revalidate:'恢复已存结果',retry:'重试失败',cancel:'取消未完成',refresh:'复查等待项',archive:'归档记录',restore:'恢复显示'};
+  const operations={revalidate:'boardSaved',retry:'boardRetry',cancel:'boardCancel',refresh:'boardRefresh',archive:'boardArchive',restore:'boardRestore'};
   const ended=r=>['done','completed','cancelled'].includes(r.state);
-  const problem=r=>r.fetchProblem||r.hold||['failed','review'].includes(r.state)||/^review-/.test(r.reason);
+  const problem=r=>r.reason!=='waiting-reading-only'&&(r.decision||r.fetchProblem||r.hold||['failed','review'].includes(r.state)||/^review-/.test(r.reason));
   let stageFilter='all';
   const inStage=r=>stageFilter==='all'||stageFilter===r.stage;
   const matches=(r,f)=>inStage(r)&&(f==='archived'?r.archived:!r.archived&&(f==='all'||f==='active'&&!ended(r)||
-    f==='attention'&&problem(r)||f==='failed'&&r.state==='failed'||f==='waiting'&&r.state.startsWith('waiting')||f==='finished'&&ended(r)));
+    f==='attention'&&problem(r)||f==='failed'&&r.state==='failed'||f==='waiting'&&r.state.startsWith('waiting')&&!problem(r)&&r.reason!=='waiting-reading-only'||
+    f==='locked'&&r.reason==='waiting-reading-only'||f==='running'&&['running','ready_to_commit','native_search','submitted','pending','downloading'].includes(r.state)||f==='finished'&&ended(r)));
   const eligible=(r,a)=>a==='restore'?r.archived:!r.archived&&(a==='archive'?ended(r)||r.state==='failed':a==='retry'?r.state==='failed'&&r.available:
     a==='cancel'?!ended(r)&&r.state!=='review'&&(r.stage!=='PDF'||r.state!=='failed'):
-    a==='refresh'&&r.available&&r.state==='waiting'&&/^(waiting-|review-pdf-repair-)/.test(r.reason));
-  const label=r=>states[r.state]||r.state;
+    a==='revalidate'?r.available&&r.canRevalidate:a==='refresh'&&!r.decision&&r.available&&r.state==='waiting'&&/^(waiting-|review-pdf-repair-)/.test(r.reason));
+  const label=r=>r.reason==='waiting-reading-only'?'仅读':r.decision?'需确认':r.state==='waiting_auth'?'等待登录':states[r.state]||r.state;
   const reason=r=>r.pdfRetryAt&&r.state==='waiting'?(reasonLabels[r.reason]||'PDF 下载暂缓')+' 下次检查不早于 '+time(r.pdfRetryAt):r.hold?'已关闭自动继续，可手动复查':r.fetchProblem?'自动获取未确认，请检查全文记录':({'native-missing':'Zotero 未找到全文','jlss-failed':'聚联获取失败，详见全文记录','pdf-download':'下载异常，请核对附件'})[r.reason]||reasonLabels[r.reason]||states[r.reason]||r.reason||'';
   const time=at=>at?new Date(at).toLocaleString('zh-CN',{hour12:false}):'暂无记录';
   const pageSize=50;
@@ -27,7 +28,7 @@
     if(d.auth)list.push(d.auth+' 篇等待登录，请在 P520 完成聚联手机验证');
     if(d.quota)list.push(d.quota+' 篇等待额度，保留至计划重试时间');
     if(d.until>Date.now())list.push('模型请求暂缓至 '+time(d.until));
-    const delayed=new Set(d.rows.filter(r=>!r.archived&&!ended(r)&&!problem(r)&&
+    const delayed=new Set(d.rows.filter(r=>!r.archived&&!ended(r)&&!problem(r)&&!r.decision&&
       !['waiting_quota','waiting_auth'].includes(r.state)&&r.history?.length&&
       Date.now()-Number(r.history.at(-1).at)>86400000).map(r=>r.key));
     if(delayed.size)list.push(delayed.size+' 篇超过 24 小时未变化，可查看历史');
@@ -48,6 +49,8 @@
     $('archiveAll').disabled=working||stale()||!visible.some(p=>p.rows.some(r=>matches(r,filter)&&eligible(r,'archive')));
     $('retryAll').hidden=$('retryAll').disabled||n>0;
     $('archiveAll').hidden=$('archiveAll').disabled||n>0||filter!=='finished';
+    $('safePick').hidden=!visible.some(p=>p.rows.some(r=>matches(r,filter)&&eligible(r,'revalidate')));
+    $('safePick').disabled=working||stale()||data.paused;
     $('boardCheck').checked=!!n&&n===visible.length;$('boardCheck').indeterminate=n>0&&n<visible.length;
     $('boardCheck').disabled=!visible.length||working;
     for(const [a,id] of Object.entries(operations)){
@@ -64,6 +67,7 @@
       for(const e of r.history||[])lines.push({at:e.at,detail:prefix+(states[e.state||e.status]||e.state||e.status)+' '+(reasonLabels[e.reason]||e.reason||'')});
       for(const c of r.calls||[])lines.push({at:c.at,detail:prefix+'模型请求 '+(c.result==='received'?'已返回':reasonLabels[c.result]||c.result||'等待结果')+(c.ms?' · '+Math.round(c.ms/1000)+' 秒':'')});
       if(!r.history?.length)lines.push({detail:prefix+label(r)+' '+reason(r)});
+      if(!ended(r)&&!r.decision&&r.nextAt>Date.now())lines.push({at:r.nextAt,detail:prefix+'下次复查（预计）'});
       if(r.retryAfter)lines.push({at:r.retryAfter,detail:prefix+'计划复查额度'});
     }
     const box=$('boardHistory');$('boardInspector').hidden=false;
@@ -115,8 +119,14 @@
       const cell=add(tr,'td',''),title=add(cell,'button',p.title);title.className='boardTitle';
       title.disabled=p.rows.every(r=>!r.available);title.title=title.disabled?'执行端原条目不可用':'定位 '+p.key;title.onclick=()=>api.locatePaper(p.key).catch(e=>message(e.message));
       const issues=[...new Set(p.rows.filter(r=>!r.archived&&!ended(r)&&r.reason!==r.state).map(reason).filter(Boolean))];
+      const planned=p.rows.filter(r=>!r.archived&&!ended(r)&&!r.decision).map(r=>Number(r.retryAfter||r.pdfRetryAt||r.nextAt)).filter(t=>t>Date.now());
+      if(planned.length)issues.push('预计复查 '+time(Math.min(...planned)));
       add(cell,'div',[p.key,...(title.disabled?['原条目不可用 · 仅保留历史']:[]),...issues].join(' · ')).className='hint';
       for(const stage of stages){
+        if(stage==='L1'){
+          const cache=add(tr,'td',p.rows[0].mineru||'—');
+          cache.title='根据附件名匹配主文键，仅提示缓存存在，未验证页数与内容';
+        }
         const rows=p.rows.filter(r=>r.stage===stage);
         const row=rows.find(r=>matches(r,filter)&&!ended(r))||rows.find(r=>matches(r,filter))||rows.find(r=>!r.archived)||rows.at(-1);
         const file={missing:'未附加',multiple:'多份 PDF',attached:'已附加',sync:'待同步',unknown:'待检查'}[p.rows[0].pdf];
@@ -181,7 +191,7 @@
   for(const [action,id] of Object.entries(operations))$(id).onclick=async()=>{
     if(working||stale())return;
     const list=targets(action),pdf=list.filter(r=>r.stage==='PDF').length;
-    const note={retry:'可能再次调用模型或消耗传递额度。',restore:'仅恢复显示，不会重新运行任务。',archive:'仅隐藏已完成、已取消和失败记录，保留文献、附件和笔记。',cancel:'已经提交的聚联请求或模型计算可能继续。',refresh:'将重新检查已等待的阅读阶段。'};
+    const note={revalidate:'仅复核已保存结果，来源或阶段有变化时停止，不重新调用模型。',retry:'可能再次调用模型或消耗传递额度。',restore:'仅恢复显示，不会重新运行任务。',archive:'仅隐藏已完成、已取消和失败记录，保留文献、附件和笔记。',cancel:'已经提交的聚联请求或模型计算可能继续。',refresh:'将重新检查已等待的阅读阶段。'};
     if(action==='retry'&&pdf>data.batchLimit){message('全文每次最多重试 '+data.batchLimit+' 篇，请缩小选择范围。');return;}
     const summary=stages.map(stage=>[stage,list.filter(r=>r.stage===stage).length]).filter(([,n])=>n).map(([stage,n])=>stage+' '+n+' 项').join('，');
     if(!list.length||!confirm(actions[action]+' · '+new Set(list.map(r=>r.key)).size+' 篇文献\n'+summary+'。'+note[action]))return;
@@ -199,6 +209,11 @@
       render();$(operations[action]).click();
     };
   }
+  $('safePick').onclick=()=>{
+    selectedKeys.clear();
+    for(const p of visible)if(p.rows.some(r=>matches(r,filter)&&eligible(r,'revalidate')))selectedKeys.set(p.key,revision(p));
+    render();
+  };
   $('boardCheck').onchange=()=>{selectedKeys.clear();if($('boardCheck').checked)for(const p of visible)selectedKeys.set(p.key,revision(p));render();};
   function flip(delta){page+=delta;render();$('boardScroll').scrollTop=0;}
   $('boardPrev').onclick=()=>flip(-1);$('boardNext').onclick=()=>flip(1);

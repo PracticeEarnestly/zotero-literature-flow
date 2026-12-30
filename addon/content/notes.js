@@ -24,6 +24,8 @@ var LFNotes = (()=>{
     return String(html).replace(/<(p|h[1-6])\b[^>]*>[\s\S]*?<\/\1>/gi,block=>unwanted(C.visible(block))?'':block);
   }
   function singleBody(note){
+    if(note.tags?.includes('LF:Separate')&&C.records(note).length===1&&!recordMarkers(note.html).length)
+      note={...note,html:note.html+C.recordHTML(C.records(note)[0])};
     const rs=C.records(note),ps=recordMarkers(note.html),head=/<h3\b[^>]*>[\s\S]*?<\/h3>/i.exec(note.html);
     if(rs.length!==1||ps.length!==1||!head||!C.visible(head[0]).startsWith('[Literature Flow]'))throw new Error('review-note-format');
     const tail=note.html.slice(ps[0].end).replace(/<\/?div\b[^>]*>/gi,'').trim();

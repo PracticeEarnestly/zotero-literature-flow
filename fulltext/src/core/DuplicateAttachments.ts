@@ -52,7 +52,7 @@ export class DuplicateAttachments {
 
   private metadataReason(item: any) {
     const skip=(globalThis as any).lfAuxiliary;
-    if (skip?.({name:item.getField("title"),filename:item.attachmentFilename,url:item.getField("url")})) {
+    if ((globalThis as any).lfProtectedPDF?.(item,true) || skip?.({name:item.getField("title"),filename:item.attachmentFilename,url:item.getField("url")})) {
       return "补充材料或评审文件，独立保留";
     }
     if (item.getTags?.().length || Object.keys(item.getRelations?.() || {}).length) {

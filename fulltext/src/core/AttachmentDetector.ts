@@ -1,8 +1,11 @@
 export function isMainPDF(attachment:any):boolean {
+  const shared=(globalThis as any).lfAuxiliary;
+  if(attachment && (shared?.({name:attachment.getField?.("title"),filename:attachment.attachmentFilename,url:attachment.getField?.("url")}) ||
+      (globalThis as any).lfProtectedPDF?.(attachment))) return false;
   return !!attachment && !attachment.deleted && attachment.attachmentLinkMode!==(Zotero.Attachments?.LINK_MODE_LINKED_URL ?? 3)
     && (attachment.isPDFAttachment?.() || String(attachment.attachmentContentType||"").toLowerCase()==="application/pdf")
-    && !/(?:^|[^a-z0-9])(?:suppl?\d*|suppinfo\d*|supinfo\d*|mmc\d+|(?:mo)?esm\d+|supplement(?:ary|al)?|supporting[ _-]+(?:information|material)|peer[ _-]+review[ _-]+file|online[ _-]+resource|appendix)(?:[^a-z0-9]|$)|补充(?:材料|资料|信息|图|文件)|附录|同行评审/i.test(
-      [attachment.attachmentFilename,attachment.getField?.("url"),attachment.getField?.("title")].join(" "));
+    && (!!shared || !/(?:^|[^a-z0-9])(?:si[_-]\d{3}|reporting[ _-]summary|additional[_ -]?file[_ -]?\d*|suppl?\d*|suppinfo\d*|supinfo\d*|mmc\d+|(?:mo)?esm\d+|supplement(?:ary|al)?|supporting[ _-]+(?:information|material)|peer[ _-]+review[ _-]+file|online[ _-]+resource|appendix)(?:[^a-z0-9]|$)|补充(?:材料|资料|信息|图|表|文件)|附录|同行评审/i.test(
+      [attachment.attachmentFilename,attachment.getField?.("url"),attachment.getField?.("title")].join(" ")));
 }
 export async function hasMainPDFRecord(item:any):Promise<boolean>{
   const ids=item.getAttachments?.()||[];

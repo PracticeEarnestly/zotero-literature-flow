@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 // The reading heuristic is deliberately less strict than the trash policy.
-var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,bound,selected,
+var LFEditions = function({pdfRole=()=>'auto',C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,bound,selected,
   isFilePDF,uuid,hash,acquisitionModule,inspectMinerU,autoExclusion,comparePages,indexedText,glyphCache}){
   const state=engine.state, libraryID=Zotero.Libraries.userLibraryID, previews=new Map();
   const folder=PathUtils.join(dir,'pdf-editions'), keyOf=p=>scope(p.libraryID)+'/'+p.key;
@@ -410,6 +410,7 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
   }
   async function plan(parent,atts,automatic,stop=()=>false){
     guard(parent,automatic);
+    check(!atts.some(a=>a&&pdfRole(a)!=='auto'),'已人工标记附件角色，禁止自动回收');
     check(!state.readingCopies?.[keyOf(parent)]?.protect,'已单独保护阅读版本，不回收 PDF 或缓存');
     const pdfs=sorted(atts.filter(isFilePDF));
     check(pdfs.length>=2,'没有多份主文 PDF');
@@ -874,6 +875,7 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
         const prefs=state.readingCopies||={};
         prefs[k]={key,signature:p.hash,journal:r.id,analysis,protect,
           ...(section?{indexHash:section.indexHash,sliceHash:section.sliceHash}: {})};
+        engine.wakeReading?.(k);
         try{await engine.save();}catch(e){
           if(r.previous)prefs[k]=r.previous;else delete prefs[k];
           throw e;
@@ -913,6 +915,7 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
       });
       if(r.key&&saved?.journal===id){
         if(r.previous)state.readingCopies[k]=r.previous;else delete state.readingCopies[k];
+        engine.wakeReading?.(k);
         await engine.save();
       }
       r.status='restored';await write(r);
@@ -1491,12 +1494,15 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     if(!auto()||!state.editionSeen||Zotero.Sync?.Runner?.syncInProgress)return;
     const pending=state.editionPending||={};
     let changed=false;
+    for(const k of Object.keys(pending))if(state.readingCopies?.[k]?.protect||state.editionHolds?.[k]){
+      delete pending[k];changed=true;
+    }
     for(const {parent,pdf} of rows){
       if(parent.libraryID!==libraryID)continue;
       const k=keyOf(parent),key=k+'/'+pdf.key;
       if(state.editionSeen[key])continue;
       state.editionSeen[key]=true;changed=true;
-      if(!state.editionHolds?.[k])pending[k]={id:parent.id,next:Date.now()+120000,tries:0};
+      if(!state.editionHolds?.[k]&&!state.readingCopies?.[k]?.protect&&pdfRole(pdf)==='auto')pending[k]={id:parent.id,next:Date.now()+120000,tries:0};
     }
     if(changed)await engine.save();
   }
@@ -1505,12 +1511,15 @@ var LFEditions = function({C,Zotero,IOUtils,PathUtils,engine,dir,scope,allowed,b
     const pair=Object.entries(state.editionPending||{}).find(([,v])=>Date.now()>=v.next);
     if(!pair)return;
     const [key,job]=pair;
-    const stale=()=>!auto()||state.editionPending[key]!==job||!!state.editionHolds?.[key];
+    if(state.readingCopies?.[key]?.protect||state.editionHolds?.[key]){
+      delete state.editionPending[key];await engine.save();return;
+    }
+    const stale=()=>!auto()||state.editionPending[key]!==job||!!state.editionHolds?.[key]||!!state.readingCopies?.[key]?.protect;
     try{
       const parent=await lookup(job.id);
       check(parent&&keyOf(parent)===key&&!stale());
       const atts=await lookup(parent.getAttachments());
-      if(atts.filter(isFilePDF).length>1){
+      if(!atts.some(a=>a&&pdfRole(a)!=='auto')&&atts.filter(isFilePDF).length>1){
         const {signature}=await plan(parent,atts,true);
         await run(job.id,signature,true,stale);
       }

@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -22,7 +23,7 @@ function setup(options: any = {}) {
     return attachment;
   }
   const sandbox: any = {
-    setTimeout,clearTimeout,
+    setTimeout,clearTimeout,lfAuxiliary:options.shared,
     Services:{io:{newURI:(s:string)=>{const u=new URL(s);return {host:u.host,userPass:u.username||u.password,scheme:u.protocol.slice(0,-1)};}}},
     Zotero: {
       Items: { getAsync: async (ids: number[]) => ids.map(id => attachments.get(id)) },
@@ -239,4 +240,16 @@ test("a supplement identified only by filename, URL or Chinese title keeps its a
   assert.equal(env.attachments.size,4);
   assert.deepEqual(env.stats.erased,[]);
   for(const doc of list)assert.deepEqual(doc.annotations,["original"]);
+});
+
+test("supplement-only papers still fetch a main PDF and retain all annotated files", async () => {
+  for(const shared of [undefined,createRequire(import.meta.url)("../../addon/content/core.js").auxiliary]){
+    const env=setup({shared});
+    const files=["SI_001.pdf","reporting-summary.pdf","补充表1.pdf","additional-file-1.pdf"]
+      .map(attachmentFilename=>env.add("/"+attachmentFilename,"data",{attachmentFilename,annotations:["keep"]}));
+    await env.run();
+    assert.equal(env.stats.imports,1);
+    assert.deepEqual(env.stats.erased,[]);
+    for(const file of files)assert.deepEqual(file.annotations,["keep"]);
+  }
 });

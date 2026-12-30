@@ -17,7 +17,7 @@ function synchronizeFulltext(){
     if(fulltext?.reader===reader)return;
     if(fulltext)await stopFulltext();
     const win=Zotero.getMainWindow();
-    const ctx={lfAuxiliary:scope.LFCore.auxiliary,Zotero,Services,Components,IOUtils,PathUtils,TextDecoder:win.TextDecoder,TextEncoder:win.TextEncoder,
+    const ctx={lfAuxiliary:scope.LFCore.auxiliary,lfProtectedPDF:scope.LiteratureFlow.protectedPDF,Zotero,Services,Components,IOUtils,PathUtils,TextDecoder:win.TextDecoder,TextEncoder:win.TextEncoder,
       setTimeout,clearTimeout,setInterval:win.setInterval.bind(win),clearInterval:win.clearInterval.bind(win)};
     Services.scriptloader.loadSubScriptWithOptions(scope.rootURI+'content/fulltext/module.js',{target:ctx,allowUnsafeURL:true});
     const ft=fulltext=ctx.LFFullText;

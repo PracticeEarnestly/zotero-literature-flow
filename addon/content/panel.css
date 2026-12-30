@@ -221,6 +221,9 @@ nav button:hover:not(:disabled) { border-color:var(--border); }
 #dashboard #boardBulk .primary:disabled { background:var(--bg); color:var(--muted); }
 #boardAlerts:not(:empty) { color:var(--danger); }
 #boardScroll { overflow:auto; }
+#wholeRows > div { padding:9px 4px; border-bottom:1px solid var(--soft-border); overflow-wrap:anywhere; }
+#wholeRows button { text-align:left; white-space:normal; font-weight:600; }
+#wholeFilters button[aria-pressed="true"] { color:var(--bg); background:var(--accent); }
 #boardTable th:first-child { text-align:center; }
 #boardTable input { cursor:pointer; }
 @media(max-width:760px) { header { padding:12px 16px; } #boardTools { padding:9px; } #boardTools .buttons { gap:6px; } }
@@ -229,7 +232,7 @@ nav button:hover:not(:disabled) { border-color:var(--border); }
 #dashboard button { min-height:34px; padding:6px 10px; font-size:14px; }
 #boardQuery { flex:1; min-width:180px; }
 #boardScroll { max-height:390px; margin-top:10px; }
-#boardTable { table-layout:fixed; min-width:700px; }
+#boardTable { table-layout:fixed; min-width:820px; }
 #boardTable th:first-child { width:52px; }
 #boardTable th:nth-child(n+3) { width:84px; }
 #boardTable td { padding:10px 7px; vertical-align:middle; }

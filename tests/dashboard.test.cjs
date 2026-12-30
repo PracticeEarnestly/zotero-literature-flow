@@ -66,3 +66,13 @@ test('a manual PDF review can be refreshed without issuing a model retry',async(
   await $('reloadBoard').click();choose('boardStages','L2');choose('boardFilters','需处理');check();
   await $('boardRefresh').click();assert.deepEqual(calls,[['refresh','repair']]);
 });
+test('saved-only recovery sends no ordinary retries, parked tasks are separate',async()=>{
+ const {$,value,calls,choose}=await board();
+ Object.assign(value.rows[2],{decision:true,reason:'waiting-reading-only'});
+ value.rows[4].canRevalidate=true;await $('reloadBoard').click();
+ $('safePick').click();await $('boardSaved').click();
+ assert.deepEqual(calls,[['revalidate','token4']]);
+ choose('boardFilters','仅读保护');assert.equal($('boardRows').children.length,1);
+ assert.equal($('boardRefresh').hidden,true);
+ choose('boardFilters','自动等待');assert.equal($('boardRows').children.length,0);
+});

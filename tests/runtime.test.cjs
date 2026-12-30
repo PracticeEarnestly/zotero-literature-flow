@@ -605,3 +605,122 @@ test('local PDF repair cannot use a cancelled task or select between multiple ma
  f.r.parent.getAttachments=()=>[2];await f.api.taskAction([t.id],'cancel');
  await assert.rejects(f.api.repairFromFile({},t.id));assert.equal(f.r.requests,0);
 });
+test('inspection is read-only, includes history, blocks implicit recovery and protects manual supplements',async()=>{
+ const r=runtime();await r.start();const api=r.args.api;
+ await assert.rejects(api.auditLibrary(),/执行端/);
+ await r.configure();await api.startAutomation();
+ const path='/profile/literature-flow-v1/state.json',before=r.files.get(path);
+ const a=await api.auditLibrary();assert.equal(a.checked,1);assert.equal(a.eligible,0);
+ assert.equal(a.rows[0].protectedHistory,true);
+ await assert.rejects(api.recoverAudit(a.token,[a.rows[0].key]),/重新巡检/);
+ assert.equal(before,r.files.get(path));assert.equal(r.saves+r.requests,0);
+ await api.setPDFRole(r.args,'PDF00001','supplement');
+ assert.equal((await api.view(r.args,false)).items[0].input,'waiting-pdf');
+ assert.equal((await api.auditLibrary()).rows[0].aux.length,1);
+ await assert.rejects(api.bind(r.args,'PDF00001',''),/不能绑定/);
+ await api.setPDFRole(r.args,'PDF00001','auto');
+ assert.equal((await api.view(r.args,false)).items[0].input.pdfKey,'PDF00001');
+ r.files.set('/cache/pdf','Supplementary Information for the paper');
+ assert.equal((await api.view(r.args,false)).items[0].input,'review-auxiliary');
+ assert.equal(r.saves+r.requests,0);
+});
+test('partial repair only requests gaps, retains the failed generation and revalidates before commit',async()=>{
+ const r=runtime();await r.start();await r.configure();const api=r.args.api;let calls=0;
+ r.context.fetch=async(url,o)=>{
+   const n=calls++;
+   const content=n===2?'## Main Evidence\nRepaired evidence.':(n===0?'Finding\nDATA_AVAILABILITY: NotReported\nDATA_ACCESSION: Not reported':pack.stages.L2.sections.filter(x=>x!=='Main Evidence').map(x=>'## '+x+'\nSupported statement.').join('\n'))+'\nZOTERO_TAGS_JSON_START\n{}\nZOTERO_TAGS_JSON_END';
+   if(n===2)assert(JSON.parse(o.body).messages[0].content.includes('## Main Evidence'));
+   return {ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content}}]})};
+ };
+ await api.action(r.args,false,'fill',2);await r.tick();await r.tick();
+ const t=(await api.queue()).tasks[1];assert.equal(t.reason,'output-missing-sections');
+ const old=[...r.files].find(([k])=>k.endsWith(t.id+'-0.json'));
+ assert.equal(await api.patchTask(t.id,()=>false),false);assert.equal(calls,2);
+ await api.patchTask(t.id,sections=>sections.length===1&&sections[0]==='Main Evidence');
+ await r.tick();assert.equal(calls,3);assert.equal(r.files.get(old[0]),old[1]);
+ assert.equal((await api.queue()).tasks[1].status,'completed');
+ assert.equal((await api.queue()).tasks[1].provenance.patch,true);
+ assert(r.items.get(r.parent.notes[0]).html.includes('Repaired evidence.'));
+});
+test('guarded rollback restores only an unchanged prior managed note',async()=>{
+ const r=runtime();await r.start();await r.configure();const api=r.args.api;let calls=0;
+ r.context.fetch=async()=>({ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content:'Finding '+(++calls)+'\nDATA_AVAILABILITY: NotReported\nDATA_ACCESSION: Not reported\nZOTERO_TAGS_JSON_START\n{}\nZOTERO_TAGS_JSON_END'}}]})});
+ await api.action(r.args,false,'fill',1);await r.tick();const n=r.items.get(r.parent.notes[0]),first=n.html;
+ await api.action(r.args,false,'regenerate',1);await r.tick();const t=(await api.queue()).tasks.at(-1),second=n.html;
+ assert.notEqual(second,first);assert.equal(t.canRollback,true);
+ n.html+='edited';await assert.rejects(api.rollbackStage(t.id,()=>true),/变化/);
+ n.html=second;assert.equal(await api.rollbackStage(t.id,()=>true),true);assert.equal(n.html,first);
+ await assert.rejects(api.rollbackStage(t.id,()=>true));
+});
+test('a verified historical Chinese summary resolves a remote L1 request without editing the summary, chat or L2',async()=>{
+ const title='Scientific review of a long and very specific descriptive clinical study title for testing purposes';
+ const note='<h2>AI 总结 - '+title.slice(0,85)+'...</h2><h1>论文总结笔记：主题</h1><h2>核心内容概括：<br>'+('文献内容和研究结论。'.repeat(14))+'</h2>一、研究背景及发现 二、研究方法说明 三、主要实验结果详述 四、论文贡献 五、局限性与未来方向';
+ for(const blocked of [false,true]){
+  const r=runtime();await r.start();const api=r.args.api;
+  const req='LF:Request:L1:12345678-1234-1234-1234-123456789012',status=req.replace('Request','Remote')+':review';
+  r.parent.tags=[req,status,'keep'];r.parent.getField=k=>k==='title'?title:'';
+  const add=(id,tags,html)=>{r.parent.notes.push(id);r.items.set(id,{key:'NOTE'+id,id,getTags:()=>tags.map(tag=>({tag})),getNote:()=>html});};
+  add(4,['AI-Generated','AI-Summary'],blocked?note.replace('Scientific','Different'):note);
+  add(5,['AI-Butler-Chat'],note);
+  await r.configure();
+  const row=(await api.auditLibrary()).rows[0];
+  assert.equal(row.requests.length,blocked?1:0);assert.equal(row.levels[0],blocked?'review':'complete');
+  assert.notEqual(row.levels[1],'complete');assert.equal(r.requests+r.commits,0);
+  assert.deepEqual(r.parent.tags,blocked?[req,status,'keep']:['keep']);assert.equal(r.items.get(5).getNote(),note);
+ }
+});
+test('inspection recovery confirms identity twice, caps batches and refuses replay',async()=>{
+ const path='/profile/literature-flow-v1/state.json',r=runtime();await r.start();await r.configure();await r.args.api.startAutomation();
+ const state=JSON.parse(r.files.get(path)),key='user:123/PAPER001';
+ state.firstSeenAt[key]=Date.now();state.repairFrom=Date.now()-5000;
+ const sim=runtime(),title='Exact title of an indexed clinical research paper';
+ sim.parent.getField=k=>k==='title'?title:k==='extra'?'rate: 2':'';
+ sim.files.set('/cache/pdf',title+' text');sim.files.set(path,JSON.stringify(state));
+ // Simulate a startup before the baseline parent is loaded.
+ sim.Zotero.Items.getAll=async()=>[];await sim.start();sim.Zotero.Items.getAll=async()=>[sim.parent];
+ const api=sim.args.api,a=await api.auditLibrary();
+ assert.equal(a.eligible,1,JSON.stringify(a.rows[0]));
+ await assert.rejects(api.recoverAudit(a.token,Array(11).fill(key)),/10/);
+ sim.files.set('/cache/pdf',title+' changed');await assert.rejects(api.recoverAudit(a.token,[key]),/变化/);
+ const b=await api.auditLibrary();assert.equal(await api.recoverAudit(b.token,[key]),2);
+ await assert.rejects(api.recoverAudit(b.token,[key]),/巡检/);
+ assert.equal((await api.queue()).tasks.length,2);assert.equal(sim.requests+sim.saves,0);
+});
+async function historyFixture(){
+ const r=runtime(),title='A sufficiently long paper title matching its main source';
+ r.parent.getField=k=>k==='title'?title:k==='extra'?'rate: 2':'';
+ r.files.set('/cache/pdf',title+'\n'+'Main article. '.repeat(260));
+ await r.start();await r.configure();await r.args.api.startAutomation();
+ return r;
+}
+test('historical batch creates separate notes in order and leaves personal content and parent tags unchanged',async()=>{
+ const r=await historyFixture(),api=r.args.api;
+ const original={id:88,key:'MYNOTE',getNote:()=>'<p>keep this</p>',getTags:()=>[]};
+ r.items.set(88,original);r.parent.notes=[88];
+ const plan=await api.previewHistory([1]);assert.equal(plan.items.length,1,JSON.stringify(plan));
+ const keys=plan.items.map(x=>x.key);assert.equal(await api.startHistory(plan.token,keys,()=>false),false);
+ await api.startHistory(plan.token,keys,()=>true);
+ await r.tick();assert.equal(r.commits,1);assert.equal(r.parent.notes.length,2);
+ r.context.fetch=async()=>({ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content:pack.stages.L2.sections.map(s=>'## '+s+'\nEvidence here.').join('\n')+'\nZOTERO_TAGS_JSON_START\n{}\nZOTERO_TAGS_JSON_END'}}]})});
+ await r.tick();await r.tick();
+ assert.deepEqual(plain((await api.auditLibrary()).rows[0].levels),['complete','complete','missing']);
+ assert.equal(r.parent.notes.length,3);assert.equal(api.historyStatus().done,1);assert.deepEqual(r.parent.tags,[]);
+ assert.equal(r.items.get(88),original);assert.equal(r.saves,2);
+});
+test('changed historical content or supplement classification blocks queued work',async()=>{
+ const r=await historyFixture(),api=r.args.api,p=await api.previewHistory([1]);
+ await api.startHistory(p.token,[p.items[0].key],()=>true);
+ r.items.get(2).attachmentFilename='SI_001.pdf';
+ await r.tick();assert.equal(api.historyStatus().held,1);assert.equal(r.requests+r.saves,0);
+});
+test('local L1 preference expires on source edit and never changes either candidate',async()=>{
+ const r=await historyFixture(),api=r.args.api;
+ for(const id of [80,81]){
+  const note={id,key:'OLD'+id,getTags:()=>[{tag:'AI-Generated'}],getNote:()=>'<p>AI 管家 - Study</p><p>SUMMARY: Enough text to document an old summary '+id+'</p>'};
+  r.items.set(id,note);r.parent.notes.push(id);
+ }
+ r.parent.tags=['AI:L1'];await api.chooseL1(1,'OLD81',()=>true);
+ assert.equal((await api.view(r.args,false)).items[0].levels.L1.note,'OLD81');
+ const before=r.items.get(81).getNote();r.items.get(81).getNote=()=>before+' edited';
+ assert.equal((await api.view(r.args,false)).items[0].levels.L1.state,'conflict');assert.equal(r.saves,0);
+});

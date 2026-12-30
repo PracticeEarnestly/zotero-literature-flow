@@ -1,8 +1,10 @@
 # Literature Flow for Zotero
 
-[从旧版迁移](docs/MIGRATION.md) · [双机配置与提醒](docs/WORKFLOW_0120.md) · [重复 PDF 和批注](docs/PDF_SELECTION_AND_DUPLICATES.md)
+[全库巡检与任务恢复](docs/WORKFLOW_0270.md) · [从旧版迁移](docs/MIGRATION.md) · [双机配置与提醒](docs/WORKFLOW_0120.md) · [重复 PDF 和批注](docs/PDF_SELECTION_AND_DUPLICATES.md)
 
-**0.25.1 正式版**　[下载安装包](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.25.1/zotero-literature-flow-0.25.1.xpi) · [SHA-256](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.25.1/zotero-literature-flow-0.25.1.xpi.sha256) · [发布说明](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/tag/v0.25.1)
+**0.27.2 正式版**　[下载安装包](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.27.2/zotero-literature-flow-0.27.2.xpi) · [SHA-256](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.27.2/zotero-literature-flow-0.27.2.xpi.sha256) · [发布说明](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/tag/v0.27.2)
+
+在「工作流检查」中可先做全库只读巡检，再选择恢复已存结果或分批补齐高评分文献的缺项。历史补齐会新建独立阶段笔记，保留已有笔记、附件和批注。
 
 [主文选择与批注管理指南](docs/PDF_SELECTION_AND_DUPLICATES.md) · 执行端可分别设置优先阅读版本、AI 分析范围和文件保护。遇到相邻文章混排的两页通信，可先预览并核对正文边界。特殊字体导致符号失真时，可保留阅读版本并暂停分析。历史摘录支持逐条核对与撤销。
 
