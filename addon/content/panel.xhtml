@@ -2,7 +2,7 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Literature Flow</title><meta charset="utf-8"/><link rel="stylesheet" href="panel.css"/></head>
 <body>
-<header><h1>Literature Flow <span class="eyebrow">0.27.2</span></h1>
+<header><h1>Literature Flow <span class="eyebrow">0.27.4</span></h1>
 <nav aria-label="工作流导航"><button id="jumpCenter">任务中心</button><button id="jumpFiles">全文与 PDF</button><button id="jumpAuto">自动处理</button><button id="jumpItems">所选文献</button></nav></header>
 <main>
 <section id="diagnosis" hidden="hidden"><h2>工作流诊断</h2><div id="diagnosticRows"></div>
@@ -58,6 +58,12 @@
 <div><strong>已排除文件夹</strong><div id="excludedCollections" class="excluded-collections"></div></div>
 <p class="hint">在左侧文件夹上右键，选择“排除此文件夹自动处理”。其子文件夹也会一并排除。</p>
 </details>
+<details id="reasoningSettings" hidden="hidden"><summary>推理强度 · 本机 Qwen</summary>
+<p class="hint">低档适合快速提取，中档适合常规阅读，最高档适合深度评析。超时后按 xhigh → medium → low 逐级重试。低档再次超时会停止。</p>
+<div id="effortRows"></div>
+<div class="buttons"><button id="saveEfforts" class="primary">保存推理强度</button><button id="resetEfforts">填入推荐值</button><span id="effortFeedback" class="hint" role="status"></span></div>
+<p class="hint">仅影响后续请求，当前任务继续运行。任务中心的「历史」显示每次请求的档位、耗时和 Token 用量。</p>
+</details>
 <details id="advancedSettings"><summary>高级设置 · 模型连接与本机设置</summary>
 <p class="hint">首次使用时填写连接，点击“保存并开启”。请确保 Zotero 初始同步已完成，其他设备与旧方案的自动扫描已暂停。</p>
 <div class="grid"><label>模型服务地址<input id="baseURL" placeholder="http://主机:9527/v1"/></label><label>模型名称<input id="model"/></label></div>
@@ -73,7 +79,9 @@
 <section id="auditSection" hidden="hidden">
 <div class="queue-heading"><div><h2>工作流检查</h2><p id="auditHint" class="hint" role="status"></p></div><div class="buttons"><button id="checkGaps">近期遗漏</button><button id="wholeScan">全库只读巡检</button></div></div>
 <p id="historyProgress" class="hint" role="status"></p>
-<button id="stopHistory" hidden="hidden">停止后续批次</button>
+<div class="buttons"><button id="stopHistory" hidden="hidden">停止后续批次</button>
+<button id="resumeHistory" hidden="hidden">继续原批次</button>
+<button id="retryHistory" hidden="hidden">重试失败篇并继续</button></div>
 <div id="wholeReport" hidden="hidden"><p id="wholeSummary" role="status"></p><div class="buttons" id="wholeFilters"></div><div id="wholeRows" class="problem-list"></div>
 <div class="buttons"><button id="historyPlan" hidden="hidden">预览高评分历史缺项</button><button id="wholeMore">显示更多</button><button id="wholeFill">补齐下一批</button></div></div>
 <div id="auditReport"  hidden="hidden"><p id="auditSummary"></p><div id="auditList" class="problem-list"></div>

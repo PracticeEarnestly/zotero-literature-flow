@@ -49,7 +49,11 @@ var LFCenter = function({Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTi
         id:t.id,generation:t.generation,token,available:live,
         canRevalidate:!!t.response&&(t.status==='failed'&&/^output-/.test(t.reason)||t.status==='waiting'&&t.reason==='review-source-changed'),
         decision:t.status==='waiting'&&decision(t.reason),nextAt:t.nextAt,mineru:live?files.get('cache/'+item.id):null,archived:!!t.archived,reason:t.reason,pdfRetryAt:t.pdfRetryAt,fetchProblem:t.fetchProblem,hold:!!t.holdForPDF&&s.resumePDF===false,attempts:t.attempts,
-        history:t.history||[],calls:(t.calls||[]).map(c=>({at:c.at,result:c.result,ms:c.ms}))});
+        checkUnits:!!t.provenance?.changedUnits?.length||undefined,
+        checkSeries:!!t.provenance?.unmatchedSeries?.length||undefined,
+        history:t.history||[],calls:(t.calls||[]).map(c=>({at:c.at,result:c.result,ms:c.ms,
+          effort:['low','medium','xhigh'].includes(c.effort)?c.effort:undefined,
+          tokens:Number.isSafeInteger(c.tokens)&&c.tokens>=0?c.tokens:undefined,patch:c.reason==='section-patch'||undefined}))});
     }
     for(const e of module?.records?.()||[]){
       if(e.libraryID!==library())continue;

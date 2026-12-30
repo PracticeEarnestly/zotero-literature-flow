@@ -625,9 +625,12 @@ test('inspection is read-only, includes history, blocks implicit recovery and pr
  assert.equal(r.saves+r.requests,0);
 });
 test('partial repair only requests gaps, retains the failed generation and revalidates before commit',async()=>{
- const r=runtime();await r.start();await r.configure();const api=r.args.api;let calls=0;
+ const r=runtime();await r.start();const api=r.args.api;let calls=0;
+ await api.configure({role:'executor',baseURL:'http://localhost:9527/v1',model:'Qwen3.8-27B-FP8'});await api.resume();
+ await api.saveEfforts({L1:'medium',L2:'xhigh',L3:'xhigh',patch:'medium'});
  r.context.fetch=async(url,o)=>{
    const n=calls++;
+   assert.equal(JSON.parse(o.body).reasoning_effort,n===1?'xhigh':'medium');
    const content=n===2?'## Main Evidence\nRepaired evidence.':(n===0?'Finding\nDATA_AVAILABILITY: NotReported\nDATA_ACCESSION: Not reported':pack.stages.L2.sections.filter(x=>x!=='Main Evidence').map(x=>'## '+x+'\nSupported statement.').join('\n'))+'\nZOTERO_TAGS_JSON_START\n{}\nZOTERO_TAGS_JSON_END';
    if(n===2)assert(JSON.parse(o.body).messages[0].content.includes('## Main Evidence'));
    return {ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content}}]})};
@@ -640,6 +643,7 @@ test('partial repair only requests gaps, retains the failed generation and reval
  await r.tick();assert.equal(calls,3);assert.equal(r.files.get(old[0]),old[1]);
  assert.equal((await api.queue()).tasks[1].status,'completed');
  assert.equal((await api.queue()).tasks[1].provenance.patch,true);
+ assert.equal((await api.queue()).tasks[1].calls.at(-1).effort,'medium');
  assert(r.items.get(r.parent.notes[0]).html.includes('Repaired evidence.'));
 });
 test('guarded rollback restores only an unchanged prior managed note',async()=>{
@@ -723,4 +727,125 @@ test('local L1 preference expires on source edit and never changes either candid
  assert.equal((await api.view(r.args,false)).items[0].levels.L1.note,'OLD81');
  const before=r.items.get(81).getNote();r.items.get(81).getNote=()=>before+' edited';
  assert.equal((await api.view(r.args,false)).items[0].levels.L1.state,'conflict');assert.equal(r.saves,0);
+});
+test('only local Qwen long inputs stream, and incomplete data never becomes a note',async()=>{
+ for(const local of [true,false]){
+  const r=await historyFixture(),api=r.args.api;
+  await api.configure({role:'executor',baseURL:local?'http://127.0.0.1:9527/v1':'https://example.org/v1',model:'Qwen3.6-27B-AWQ-Hermes-256K'});
+  await api.resume();
+  const text=r.files.get('/cache/pdf')+'more details. '.repeat(8000);
+  r.files.set('/cache/pdf',text);let sent;
+  r.context.fetch=async(url,opts)=>{sent=JSON.parse(opts.body);return {ok:true,text:async()=>'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}\n\n',json:async()=>({choices:[]})};};
+  await api.action(r.args,false,'fill',1);await r.tick();
+  assert.equal(sent.reasoning_effort,local?'medium':undefined);assert.equal(sent.stream,local);assert(sent.messages[1].content.includes(text));assert.equal(r.commits,0);
+  if(local)assert.equal((await api.queue()).tasks[0].reason,'network-stream-interrupted');
+ }
+});
+async function interruptedHistory(){
+ const r=await historyFixture(),api=r.args.api,p=await api.previewHistory([1]);
+ await api.startHistory(p.token,[p.items[0].key],()=>true);
+ const fetch=r.context.fetch;
+ r.context.fetch=async()=>({ok:false,status:502});await r.tick();r.context.fetch=fetch;
+ const file='/profile/literature-flow-v1/state.json',s=JSON.parse(r.files.get(file)),job=s.historyJob;
+ const t=s.tasks.at(-1);t.status='failed';t.attempts=4;t.calls[0].ms=1800000;
+ job.stopped=true;job.index=1;job.current=null;job.held=[{key:job.rows[0].key,why:t.reason}];
+ job.rows.push({...job.rows[0],id:42,key:'user:123/OTHER000'});
+ const sim=runtime();sim.parent.getField=r.parent.getField;sim.files.set('/cache/pdf',r.files.get('/cache/pdf'));
+ sim.files.set(file,JSON.stringify(s));await sim.start();await sim.configure();
+ return {r:sim,api:sim.args.api,id:job.id,file};
+}
+test('resume a stopped legacy batch once, retain previous attempts and use the same source',async()=>{
+ const {r,api,id,file}=await interruptedHistory();
+ assert.equal(api.historyStatus().retry,'PAPER001');
+ await assert.rejects(api.resumeHistory('stale',true,()=>true));
+ assert.equal(await api.resumeHistory(id,true,()=>false),false);
+ assert.equal(await api.resumeHistory(id,true,v=>v.retry==='PAPER001'&&v.remaining===1),true);
+ await assert.rejects(api.resumeHistory(id,true,()=>true));
+ await r.tick();const s=JSON.parse(r.files.get(file));assert.equal(s.tasks.length,1);
+ assert.equal(s.tasks[0].calls.length,2);assert.equal(s.tasks[0].generation,1);
+ assert.equal(s.tasks[0].status,'completed');assert.equal(s.historyJob.held.length,0);
+ assert.equal(r.commits,1);assert.equal(r.requests,1);
+});
+test('legacy resume blocks a changed source, skips held work by explicit choice',async()=>{
+ const {r,api,id}=await interruptedHistory();r.files.set('/cache/pdf',r.files.get('/cache/pdf')+' edited');
+ await assert.rejects(api.resumeHistory(id,true,()=>true),/review-history-changed/);
+ assert.equal(await api.resumeHistory(id,false,()=>true),true);
+ await r.tick();assert.equal(r.requests+r.commits,0);assert.equal(api.historyStatus().held,2);
+});
+test('a single transient failure does not stop the batch, consecutive failures do',async()=>{
+ const {r,file}=await interruptedHistory(),s=JSON.parse(r.files.get(file)),j=s.historyJob,t=s.tasks[0];
+ delete j.stopped;j.index=0;j.held=[];
+ const row=j.rows[1];j.rows.push({...row,key:'user:123/OTHER002'});
+ s.tasks.push({...t,id:'other',parent:'OTHER000',backfill:{...t.backfill,key:row.key}});
+ const sim=runtime();sim.files.set(file,JSON.stringify(s));await sim.start();await sim.configure();
+ const api=sim.args.api;
+ await sim.tick();assert.equal(api.historyStatus().status,'分批处理中');assert.equal(api.historyStatus().held,1);
+ await sim.tick();assert.equal(api.historyStatus().status,'已停止后续批次');assert.equal(api.historyStatus().held,2);
+ assert.equal(sim.requests,0);
+});
+test('long retry uses local low effort only and writes the validated answer once',async()=>{
+ const {r,api,id,file}=await interruptedHistory();
+ await api.configure({role:'executor',baseURL:'http://127.0.0.1:9527/v1',model:'Qwen3.6-27B-AWQ-Hermes-256K'});
+ await api.resume();
+ const stream=(delta,finish_reason=null)=>'data: '+JSON.stringify({id:'a',model:'Qwen3.8-27B-FP8',choices:[{index:0,delta,finish_reason}]})+'\n\n';
+ const result=stream({reasoning_content:'hidden text'})+stream({content:'A supported finding.\nDATA_AVAILABILITY: NotReported\n'})+
+  stream({content:'DATA_ACCESSION: Not reported\nZOTERO_TAGS_JSON_START\n{}\nZOTERO_TAGS_JSON_END'})+stream({},'stop')+
+  'data: {"choices":[],"usage":{"total_tokens":734}}\n\ndata: [DONE]\n\n';
+ const calls=[];
+ r.context.fetch=async(url,opts)=>{calls.push(JSON.parse(opts.body));return {ok:true,text:async()=>result,headers:{get:()=> 'text/event-stream'}};};
+ await api.resumeHistory(id,true,()=>true);await r.tick();
+ assert.equal(calls.length,1);assert.equal(calls[0].reasoning_effort,'low');assert.equal(calls[0].stream,true);
+ const t=JSON.parse(r.files.get(file)).tasks[0];assert.equal(t.status,'completed');assert.equal(t.calls.at(-1).tokens,734);
+ assert.equal(r.commits,1);assert(!r.files.get(t.response).includes('hidden text'));
+});
+test('a saved response prevents a fresh service retry on batch resume',async()=>{
+ const {r,api,id,file}=await interruptedHistory(),t=JSON.parse(r.files.get(file)).tasks[0];
+ r.files.set('/profile/literature-flow-v1/responses/'+t.id+'-'+t.generation+'.json','{}');
+ await assert.rejects(api.resumeHistory(id,true,()=>true),/已存响应/);
+ assert.equal(api.historyStatus().held,1);assert.equal(r.requests+r.commits,0);
+});
+test('Qwen sends stage defaults to the gateway and reports each actual effort without exposing inputs',async()=>{
+ const r=runtime();await r.start();const api=r.args.api;
+ await api.configure({role:'executor',baseURL:'http://127.0.0.1:9527/v1',model:'Qwen3.6-27B-AWQ-Hermes-256K'});await api.resume();
+ r.Zotero.Items.get=id=>r.items.get(id);
+ const calls=[];
+ r.context.fetch=async(url,o)=>{
+   const stage=['L1','L2','L3'][calls.length];calls.push(JSON.parse(o.body));
+   const text=(stage==='L1'?'Finding\nDATA_AVAILABILITY: NotReported\nDATA_ACCESSION: Not reported':pack.stages[stage].sections.map(s=>'## '+s+'\nEvidence '+stage+'.').join('\n'))+'\nZOTERO_TAGS_JSON_START\n{}\nZOTERO_TAGS_JSON_END';
+   return {ok:true,json:async()=>({model:'Qwen3.8-27B-FP8',usage:{total_tokens:123},choices:[{finish_reason:'stop',message:{content:text}}]})};
+ };
+ await api.action(r.args,false,'fill',3);
+ for(let i=0;i<3;i++)await r.tick();
+ assert.deepEqual(calls.map(c=>c.reasoning_effort),['medium','medium','xhigh']);
+ const q=await api.queue();assert(q.localQwen);assert.equal(q.tasks.length,3);
+ const board=await api.dashboard();
+ for(const [i,t] of q.tasks.entries()){
+  const level=calls[i].reasoning_effort;
+  assert.equal(t.status,'completed',t.reason);assert.equal(t.provenance.effort,level);
+  const row=board.rows.find(x=>x.stage===t.stage);assert.equal(row.calls[0].effort,level);
+  assert.equal(row.calls[0].tokens,123);assert(Number.isFinite(row.calls[0].ms));
+ }
+ assert(!JSON.stringify(board).includes('Full original paper'));
+});
+test('saving effort preferences does not abort or relabel an active call, next request uses new preference',async()=>{
+ const r=runtime();await r.start();const api=r.args.api;
+ const levels={L1:'low',L2:'xhigh',L3:'medium',patch:'low'};
+ await assert.rejects(api.saveEfforts(levels));
+ await api.configure({role:'executor',baseURL:'http://localhost:9527/v1/',model:'Qwen3.8-27B-FP8'});await api.resume();
+ await assert.rejects(api.saveEfforts({...levels,L3:'high'}));
+ const fetch=r.context.fetch,sent=[];
+ r.context.fetch=async(url,opts)=>{
+  sent.push(JSON.parse(opts.body).reasoning_effort);
+  if(sent.length===1){
+    await api.saveEfforts(levels);assert.deepEqual(plain((await api.settings()).config.efforts),levels);
+    assert.equal(opts.signal.aborted,false);assert.equal((await api.queue()).paused,false);
+  }
+  return fetch(url,opts);
+ };
+ await api.action(r.args,false,'fill',1);await r.tick();
+ assert.equal((await api.queue()).tasks[0].calls[0].effort,'medium');
+ await api.action(r.args,false,'regenerate',1);await r.tick();
+ assert.deepEqual(sent,['medium','low']);assert.equal(r.requests,2);
+ const sim=runtime();sim.Zotero.Prefs.get=()=>r.Zotero.Prefs.get();
+ await sim.start();assert.deepEqual(plain((await sim.args.api.settings()).config.efforts),levels);
 });

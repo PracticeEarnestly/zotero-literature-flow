@@ -926,7 +926,85 @@ var LFCore = (() => {
     return same>=0.90*Math.max(A.size,B.size);
   }
   const retryReview=t=>t.status==='waiting'&&['review-source-changed','review-interrupted-request','review-saved-response-missing'].includes(t.reason);
+  // The local OpenAI-compatible gateway sends one JSON object per SSE event.
+  // Only expose the final answer. Never commit a prefix or a reasoning delta.
+  function chatStream(raw){
+    let model,usage,id,finish,done=false;
+    const parts=[];
+    const check=ok=>{if(!ok)throw Error('output-invalid-stream');};
+    for(const line of raw.split(/\r?\n/)){
+      if(!line.trim()||line.startsWith(':'))continue;
+      check(!done&&line.startsWith('data:'));
+      const value=line.slice(5).trim();
+      if(value==='[DONE]'){done=true;continue;}
+      let frame;
+      try{frame=JSON.parse(value);}catch{throw Error('output-invalid-stream');}
+      check(!frame?.error&&Array.isArray(frame?.choices)&&frame.choices.length<=1);
+      if(frame.id){check(!id||id===frame.id);id=frame.id;}
+      if(frame.model){check(!model||model===frame.model);model=frame.model;}
+      if(frame.usage)usage=frame.usage;
+      const c=frame.choices[0];
+      if(!frame.choices.length){check(!!frame.usage);continue;}
+      check(!finish&&c?.index===0&&!c.delta?.tool_calls&&!c.delta?.function_call);
+      const text=c.delta?.content;
+      if(text!=null){check(typeof text==='string');parts.push(text);}
+      if(c.finish_reason!=null){check(typeof c.finish_reason==='string');finish=c.finish_reason;}
+    }
+    if(!done||!finish)throw Error('network-stream-interrupted');
+    return {model,usage,choices:[{message:{content:parts.join('')},finish_reason:finish}]};
+  }
   const transient=code=>/^(network-[a-z-]+|http-(408|429|5\d\d))$/.test(code);
+  const effortLevels=['low','medium','xhigh'];
+  const defaultEfforts=Object.freeze({L1:'medium',L2:'medium',L3:'xhigh',patch:'medium'});
+  function cleanEfforts(values){
+    return Object.fromEntries(Object.entries(defaultEfforts).map(([k,v])=>[k,effortLevels.includes(values?.[k])?values[k]:v]));
+  }
+  function slowFailure(call){
+    return !!call&&transient(call.result)&&(call.ms>=600000||['network-timeout','http-408','http-504'].includes(call.result));
+  }
+  function nextEffort(base,last){
+    if(!effortLevels.includes(base)||last?.reason==='section-patch'||!transient(last?.result))return base;
+    // Keep an already reduced effort across short connection failures.
+    const prior=effortLevels.includes(last.effort)?last.effort:base;
+    return effortLevels[Math.min(effortLevels.indexOf(base),Math.max(0,effortLevels.indexOf(prior)-Number(slowFailure(last))))];
+  }
+  // Compare literal series IDs only. Neither missing text nor an OCR
+  // mismatch is proof of an error, so do not silently substitute any ID.
+  function unmatchedSeries(source,answer){
+    if(!source||!answer)return [];
+    const ids=s=>new Set(Array.from(s.normalize('NFKC').matchAll(/(?<![A-Za-z0-9])GSE\s*([0-9]{1,9})(?![A-Za-z0-9])/gi),m=>'GSE'+m[1]));
+    const known=ids(source);
+    return [...ids(answer)].filter(id=>!known.has(id)).slice(0,10);
+  }
+  // A different prefix with the same numeric literal deserves review.
+  // Avoid assuming a conversion or choosing which unit is correct.
+  function changedUnits(source,answer){
+    if(!source||!answer)return [];
+    function values(s){
+      const pairs=new Map();
+      const re=/(?<![\d.,])([0-9]+(?:\.[0-9]+)?)\s*(mg|μg|ug|ng|pg)\s*\/\s*(ml|l)(?![a-z])/gi;
+      for(const [,value,unit,volume] of s.normalize('NFKC').matchAll(re)){
+        const key=value+' /'+volume.toLowerCase();
+        if(!pairs.has(key))pairs.set(key,new Set());
+        pairs.get(key).add(unit.toLowerCase().replace('ug','μg'));
+      }
+      return pairs;
+    }
+    const original=values(source),warnings=[];
+    for(const [key,units] of values(answer)){
+      const before=original.get(key);
+      if(!before||before.size!==1)continue;
+      const [n,den]=key.split(' ');
+      for(const u of units)if(!before.has(u))warnings.push(n+' '+u+den+'（输入 '+n+' '+[...before][0]+den+'）');
+    }
+    return warnings.slice(0,10);
+  }
+  function totalTokens(usage){
+    const count=n=>Number.isSafeInteger(n)&&n>=0;
+    if(count(usage?.total_tokens))return usage.total_tokens;
+    if(count(usage?.prompt_tokens)&&count(usage.completion_tokens)&&count(usage.prompt_tokens+usage.completion_tokens))
+      return usage.prompt_tokens+usage.completion_tokens;
+  }
   class Engine {
     constructor(port, pack, state) {
       this.p = port; this.pack = pack; this.state = state || {schema:1,role:'reader-standby',paused:true,auto:false,baseline:{},tasks:[],enabledAt:null};
@@ -1211,16 +1289,17 @@ var LFCore = (() => {
           if(input.text.length>this.pack.maxInputChars) throw new Error('waiting-fulltext-too-long');
           if(!this.valid(t,await this.p.get(t.itemID),generation)) return true;
           const attempt={at:this.p.now(),reason:t.reason||'initial',generation,number:t.attempts+1};
-          t.calls ||= [];t.calls.push(attempt);
+          t.calls ||= [];
+          const previous=t.calls.at(-1),longFailure=slowFailure(previous);
+          attempt.effort=nextEffort(this.p.effort?.(t.stage),previous);
+          t.calls.push(attempt);
           t.status='running';t.attempts++;t.reason='';await this.save();
           if(this.p.onTaskChange)try{await this.p.onTaskChange(t);}catch{}
           if(!this.valid(t,item,generation))return true;
           let response;
           try{
-            response=await this.p.request(item,t.stage,input,this.pack);
-            const usage=response?.usage;
-            if(Number.isSafeInteger(usage?.total_tokens)&&usage.total_tokens>=0)attempt.tokens=usage.total_tokens;
-            else if([usage?.prompt_tokens,usage?.completion_tokens].every(n=>Number.isSafeInteger(n)&&n>=0))attempt.tokens=usage.prompt_tokens+usage.completion_tokens;
+            response=await this.p.request(item,t.stage,input,this.pack,undefined,longFailure,attempt.effort);
+            attempt.tokens=totalTokens(response?.usage);
             if(generation===t.generation)this.state.service={failures:0,until:0};
             attempt.result='received';
           }catch(error){
@@ -1233,7 +1312,7 @@ var LFCore = (() => {
             }
             throw error;
           }finally{attempt.ms=Math.max(0,this.p.now()-attempt.at);}
-          envelope={response,input,generation,stage:t.stage,task:t.id,generatedAt:attempt.at,model:response?.model||this.p.model?.(),contract:this.pack.id,dependencies:dependencies.map(s=>stageIdentity(found[s]))};
+          envelope={response,input,generation,effort:attempt.effort,stage:t.stage,task:t.id,generatedAt:attempt.at,model:response?.model||this.p.model?.(),contract:this.pack.id,dependencies:dependencies.map(s=>stageIdentity(found[s]))};
           // Persist before validation. A startup recovery also discovers this deterministic path.
           const path=await this.p.writeResponse(t.id,generation,envelope);
           if(!this.valid(t,await this.p.get(t.itemID),generation)) return true;
@@ -1253,7 +1332,9 @@ var LFCore = (() => {
           if(!comparableInput(currentInput,envelope.input)) throw new Error('review-source-changed');
           t.status='ready_to_commit';await this.save();
           const record={stage:t.stage,revision:t.revision,task:t.id,parent:t.parent,scope:t.scope,prompt:this.pack.id,source:envelope.input.mode,created:new Date(this.p.now()).toISOString(),previous:t.previous};
-          t.provenance={model:String(envelope.model||envelope.response?.model||'').slice(0,150),
+          const unmatched=unmatchedSeries(envelope.input.text,output.text);
+          const units=changedUnits(envelope.input.text,output.text);
+          t.provenance={changedUnits:units.length?units:undefined,unmatchedSeries:unmatched.length?unmatched:undefined,effort:envelope.effort,model:String(envelope.model||envelope.response?.model||'').slice(0,150),
             prompt:envelope.contract,at:envelope.generatedAt||t.calls?.find(c=>c.generation===generation)?.at,pdf:envelope.input.pdfKey,mode:envelope.input.mode,
             attachment:envelope.input.attachmentKey,selection:envelope.input.pdfSelection,characters:envelope.input.text?.length,
             patch:!!envelope.patch};
@@ -1289,7 +1370,14 @@ var LFCore = (() => {
           if(t.attempts===3)t.status='waiting';
         }
         t.nextAt=this.p.now()+(retry ? Math.min(300000,10000*2**t.attempts) : 30000);
-        if(decision(t.reason))delete t.nextAt;
+        // Let a long upstream generation drain. Only known local tiers may
+        // spend the third attempt, and never repeat an exhausted low tier.
+        const last=t.calls?.at(-1);
+        if(retry&&last?.generation===generation&&slowFailure(last)){
+          this.state.service.until=Math.max(this.state.service.until||0,this.p.now()+120000);
+          if(last.effort==='low'||t.attempts>=3||(t.attempts>=2&&!last.effort))t.status='failed';
+        }
+        if(decision(t.reason)||t.status==='failed')delete t.nextAt;
         if(t.reason==='waiting-pdf-repaired')t.nextAt=0;
         if(/^review-pdf-repair-/.test(t.reason))t.nextAt=this.p.now()+15*60*1000;
         if(/^waiting-pdf-repair-(network|incomplete|delivery|quota|login)$/.test(t.reason)&&Number.isSafeInteger(e.pdfRetryAt))
@@ -1321,6 +1409,6 @@ var LFCore = (() => {
       await this.save();
     }
   }
-  return {sameHeading,structuredButler,decision,patchable,fillSections,repeatedStage,auxiliaryHead,letterSlice,versionWarnings,glyphEvidence,quoteRisks,embeddedSelection,readingPlan,readingRole,embeddedQuote,embeddedArchived,stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,linkPages,linkIdentity,linkCandidates,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
+  return {changedUnits,unmatchedSeries,cleanEfforts,nextEffort,totalTokens,chatStream,transient,sameHeading,structuredButler,decision,patchable,fillSections,repeatedStage,auxiliaryHead,letterSlice,versionWarnings,glyphEvidence,quoteRisks,embeddedSelection,readingPlan,readingRole,embeddedQuote,embeddedArchived,stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,linkPages,linkIdentity,linkCandidates,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
 })();
 if (typeof module !== 'undefined') module.exports = LFCore;

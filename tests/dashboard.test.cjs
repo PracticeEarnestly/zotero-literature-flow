@@ -76,3 +76,20 @@ test('saved-only recovery sends no ordinary retries, parked tasks are separate',
  assert.equal($('boardRefresh').hidden,true);
  choose('boardFilters','自动等待');assert.equal($('boardRows').children.length,0);
 });
+test('stage history displays per-call effort, elapsed seconds, usage and unrecorded legacy calls',async()=>{
+ const {$,value}=await board();
+ value.rows[1].calls=[{at:20,ms:0,result:'received'},{at:30,effort:'medium',tokens:123,ms:5400,result:'received'},{at:50,effort:'low',patch:true,tokens:40,ms:800,result:'received'}];
+ $('boardHistory').scrollIntoView=()=>{};
+ await $('reloadBoard').click();$('boardRows').children.find(row=>row.children[1].children[0].textContent==='one').children.at(-1).children[0].click();
+ const text=$('boardHistory').textContent;
+ assert.match(text,/medium · 5 秒 · 123 Token/);assert.match(text,/章节补全 .*low · 1 秒 · 40 Token/);
+ assert.match(text,/强度未记录 · 0 秒 · Token 未报告/);
+});
+test('a completed paper with an unmatched series ID remains accessible in the attention filter',async()=>{
+ const {$,value,choose}=await board();
+ value.rows[1].checkSeries=true;
+ await $('reloadBoard').click();choose('boardStages','L1');choose('boardFilters','需处理');
+ const row=$('boardRows').children.find(row=>row.children[1].children[0].textContent==='one');
+ assert.match(row.children[1].children[1].textContent,/GEO/);
+ assert.equal(row.children[4].children[0].className,'noteLink');
+});

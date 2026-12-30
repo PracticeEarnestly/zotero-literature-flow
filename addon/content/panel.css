@@ -260,3 +260,10 @@ nav button:hover:not(:disabled) { border-color:var(--border); }
 #editionRows label.link-repair {display:flex;align-items:center;gap:8px;padding:4px 0}
 #editionRows .annotation-review label:has(input[type=radio]) {margin-inline-start:20px;padding:4px 0}
 #editionRows input.migration-choice {flex:none}
+
+#effortRows { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,325px),1fr)); gap:12px; }
+#effortRows fieldset { min-width:0; border:1px solid var(--soft-border); border-radius:8px; padding:8px; }
+#effortRows legend { font-weight:600; padding:0 5px; }
+#effortRows label { display:inline-flex; flex-direction:row; align-items:center; margin:2px; padding:7px; font-size:14px; border-radius:6px; cursor:pointer; }
+#effortRows label:has(:checked) { background:var(--notice); color:var(--accent); font-weight:600; }
+#effortRows input { min-height:0; width:16px; height:16px; padding:0; margin:0; accent-color:var(--accent); }

@@ -628,22 +628,35 @@ var LiteratureFlow = (() => {
     try {
       const r=await fetch(base+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(token ? {Authorization:'Bearer '+token} : {})},body:body?JSON.stringify(body):undefined,signal:ac.signal,redirect:'error'});
       if(!r.ok)throw Object.assign(new Error('http-'+r.status),{code:'http-'+r.status});
+      if(body?.stream&&!r.headers?.get('content-type')?.includes('application/json')){
+        // Fetch drains the HTTP stream as it arrives. Validate the complete
+        // event sequence before it can reach the response store.
+        return C.chatStream(await r.text());
+      }
       try{return await r.json();}catch{throw new Error('output-invalid-json');}
-    }catch(e){if(/^(http-|output-)/.test(e.message))throw e;throw new Error('network-request-failed');}
+    }catch(e){if(/^(http-|output-|network-stream-)/.test(e.message))throw e;throw new Error(ac.signal.aborted?'network-timeout':'network-request-failed');}
     finally{clearTimeout(timeoutID);controllers.delete(ac);}
   }
-  async function request(item,stage,source,contract,missing) {
+  function localQwen(){
+    if(!config.baseURL||typeof config.baseURL!=='string')return false;
+    return /^http:\/\/(127\.0\.0\.1|localhost):9527\/v1(?:\/chat\/completions)?\/*$/i.test(config.baseURL.trim())&&
+      [defaults.model,'Qwen3.8-27B-FP8'].includes(config.model);
+  }
+  const effortFor=stage=>localQwen()?config.efforts[stage]:undefined;
+  async function request(item,stage,source,contract,missing,longFailure=false,effort) {
     if(!config.model.trim())throw new Error('review-model-empty');
     const prompt=contract.stages[stage].prompt.replace(/\{\{title\}\}/g,()=>item.title).replace(/\{\{authors\}\}/g,()=>item.authors);
     const instruction=C.finalStageInstruction(stage,contract);
+    const transport=effort&&localQwen()?{reasoning_effort:effort,
+      ...(source.text.length>=100000||longFailure?{stream:true,stream_options:{include_usage:true}}:{})}:{};
     if(missing){
       const task='仅依据论文原文补充 '+stage+' 缺失章节。逐项输出以下 Markdown 二级标题及对应正文，不要生成其他标题、标签、引言或已有章节。缺少依据时明确写出未报告，不得猜测。\n'+missing.map(s=>'## '+s).join('\n');
-      const data=await http('/chat/completions',{model:config.model,...contract.parameters,messages:[
+      const data=await http('/chat/completions',{model:config.model,...contract.parameters,...transport,messages:[
         {role:'system',content:contract.system+'\n'+task},{role:'user',content:item.title+'\n<Paper>\n'+source.text+'\n</Paper>\n'+task}]});
       const c=data.choices?.[0];
       return {text:c?.message?.content,finish:c?.finish_reason,model:data.model||config.model,usage:data.usage};
     }
-    const data=await http('/chat/completions',{model:config.model,...contract.parameters,messages:[{role:'system',content:contract.system+'\nPDF 文字层可能漏掉微前缀、希腊字母、比较符号或截断数字。遇到疑点请标明需核对原页，勿猜测数值、换算单位或拼接跨列单元格。'+(instruction?'\n\n'+instruction:'')},{role:'user',content:prompt+'\n\n<Paper>\n'+source.text+'\n</Paper>'+(instruction?'\n\n'+instruction:'')}]});
+    const data=await http('/chat/completions',{model:config.model,...contract.parameters,...transport,messages:[{role:'system',content:contract.system+'\nPDF 文字层可能漏掉微前缀、希腊字母、比较符号或截断数字。遇到疑点请标明需核对原页，勿猜测数值、换算单位或拼接跨列单元格。'+(instruction?'\n\n'+instruction:'')},{role:'user',content:prompt+'\n\n<Paper>\n'+source.text+'\n</Paper>'+(instruction?'\n\n'+instruction:'')}]});
     const choice=data.choices?.[0];
     return {text:choice?.message?.content,finish:choice?.finish_reason,model:data.model,usage:data.usage};
   }
@@ -767,9 +780,40 @@ var LiteratureFlow = (() => {
       await engine.save();return true;
     });
   }
+  function historyRetry(job){
+    const last=job.held.at(-1);
+    if(!job.stopped||!last||!C.transient(last.why)||job.rows[job.index-1]?.key!==last.key)return;
+    return engine.state.tasks.find(t=>t.backfill?.job===job.id&&t.backfill.key===last.key&&
+      t.status==='failed'&&t.reason===last.why&&!t.archived&&!t.response&&!t.cachedOnly);
+  }
+  async function resumeHistory(id,retry,confirm){
+    return engine.serial(async()=>{
+      const job=engine.state.historyJob;
+      if(!idleHistory()||!job?.stopped||job.id!==id||engine.busy)throw Error('请先确认执行端空闲并刷新批次');
+      const task=retry&&historyRetry(job);
+      if((retry&&!task)||(!retry&&job.index>=job.rows.length))throw Error('批次状态已变化');
+      if(task){
+        if(await engine.p.findResponse(task.id,task.generation))throw Error('发现已存响应，请先核对');
+        await backfillInput(task,await get(task.itemID));
+      }
+      if(!confirm({remaining:job.rows.length-job.index,retry:task?.parent,stage:task?.stage}))return false;
+      if(!idleHistory()||engine.busy||task&&historyRetry(job)!==task)throw Error('请等待同步并刷新批次');
+      if(task){
+        job.held.pop();job.index--;job.current=task.backfill.key;
+        task.generation++;task.attempts=0;task.status='queued';task.reason='explicit-retry';task.nextAt=0;
+        delete task.wrongStageRetries;
+      }
+      delete job.finished;delete job.stopped;
+      job.holdBaseline=job.held.length;
+      await engine.save();return true;
+    });
+  }
   function historyStatus(){
     const job=engine.state.historyJob;if(!job)return null;
-    return {total:job.rows.length,done:job.done.length,held:job.held.length,current:job.current||null,
+    const retry=historyRetry(job);
+    return {id:job.id,total:job.rows.length,done:job.done.length,held:job.held.length,current:job.current||null,
+      remaining:job.rows.length-job.index,canResume:!!job.stopped&&job.index<job.rows.length,
+      retry:retry?.parent,why:job.held.at(-1)?.why,
       status:job.finished?'已结束':job.stopped?'已停止后续批次':'分批处理中'};
   }
   async function backfillInput(t,item){
@@ -791,7 +835,11 @@ var LiteratureFlow = (() => {
       if(pending&&pending.status==='waiting'&&!C.decision(pending.reason))return;
       if(pending){
         hold(pending.reason||pending.status);
-        if(job.held.length>=3||/^(http-|network-|internal-)/.test(pending.reason||''))job.stopped=true;
+        const prior=job.rows[job.index-2];
+        const recent=job.held.slice(job.holdBaseline||0);
+        const consecutive=prior&&recent.at(-2)?.key===prior.key&&C.transient(recent.at(-2).why);
+        if(/^(http-|network-|internal-)/.test(pending.reason||'')&&
+           (!C.transient(pending.reason)||consecutive))job.stopped=true;
       }else{
         try{
           const item=await get(row.id),generated=previous.map(t=>t.noteKey);
@@ -816,6 +864,7 @@ var LiteratureFlow = (() => {
           }
         }catch(e){if(!idleHistory())return;hold(e.message==='review-history-changed'?e.message:'review-history-ineligible');}
       }
+      if(job.held.length-(job.holdBaseline||0)>=3)job.stopped=true;
       if(job.index>=job.rows.length)job.finished=Date.now();
       await engine.save();
     });
@@ -907,6 +956,7 @@ var LiteratureFlow = (() => {
   const responsePath=(id,g)=>PathUtils.join(dir,'responses',id+'-'+g+'.json');
   async function startup() {
     config={...defaults,...JSON.parse(Zotero.Prefs.get(PREF,true)||'{}')};
+    config.efforts=C.cleanEfforts(config.efforts);
     config.excludedTags=cleanTags(config.excludedTags);config.excludedCollectionKeys=cleanCollectionKeys(config.excludedCollectionKeys);
     // Profile directory is local and separate from Zotero's synced data directory.
     dir=PathUtils.join(Services.dirsvc.get('ProfD',Components.interfaces.nsIFile).path,'literature-flow-v1');
@@ -915,7 +965,7 @@ var LiteratureFlow = (() => {
     const contractText=typeof Zotero.File?.getResourceAsync==='function' ? await Zotero.File.getResourceAsync(contractURL) : (await Zotero.HTTP.request('GET',contractURL)).responseText;
     pack=JSON.parse(contractText);
     const state=await read(PathUtils.join(dir,'state.json'));
-    engine=new C.Engine({backfillInput,model:()=>config.model,now:()=>Date.now(),uuid,get,input,request,commit,probe:()=>http('/models',null,10000),onTaskChange:async t=>{const item=await get(t.itemID);if(item?.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);},
+    engine=new C.Engine({backfillInput,effort:effortFor,model:()=>config.model,now:()=>Date.now(),uuid,get,input,request,commit,probe:()=>http('/models',null,10000),onTaskChange:async t=>{const item=await get(t.itemID);if(item?.tags.some(tag=>requestPattern.test(tag)))await acceptRequests(item);},
       save:s=>{const snapshot=JSON.parse(JSON.stringify(s));const p=writeChain.then(()=>atomic(PathUtils.join(dir,'state.json'),snapshot));writeChain=p.catch(()=>{});return p;},
       readResponse:read,writeResponse:async(id,g,value)=>{const p=responsePath(id,g);await atomic(p,value);return p;},
       findResponse:async(id,g)=>await IOUtils.exists(responsePath(id,g))?responsePath(id,g):null
@@ -1120,6 +1170,12 @@ var LiteratureFlow = (() => {
     dashboard:()=>center.list(),
     operate:(snapshot,action,tokens)=>center.operate(snapshot,action,tokens),
     locatePaper:key=>center.locate(key),
+    async saveEfforts(values){
+      if(engine.state.role!=='executor'||!localQwen())throw Error('请在已配置本机 Qwen 的执行端设置');
+      const clean=C.cleanEfforts(values);
+      if(Object.keys(clean).some(k=>clean[k]!==values?.[k]))throw Error('推理强度无效');
+      config.efforts=clean;saveConfig();return {...clean};
+    },
     async settings(){return {config:{...config,bindings:undefined},role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,contract:pack.id};},
     async openStage(key,level){
       if(!C.stages.includes(level))throw Error('无效的阅读级别');
@@ -1162,7 +1218,7 @@ var LiteratureFlow = (() => {
     async removeExcludedCollection(identity){
       config.excludedCollectionKeys=config.excludedCollectionKeys.filter(value=>value!==identity);saveConfig();const result=await applyExclusionRules();return {...await api.exclusions(),...result};
     },
-    auditRecent,auditLibrary,recoverAudit,restoreHistorical,chooseL1,previewHistory,startHistory,historyStatus,
+    auditRecent,auditLibrary,recoverAudit,restoreHistorical,chooseL1,previewHistory,startHistory,historyStatus,resumeHistory,
     async stopHistory(){await engine.serial(async()=>{
       const job=engine.state.historyJob;if(!job)return;
       job.stopped=true;await engine.save();
@@ -1237,7 +1293,7 @@ var LiteratureFlow = (() => {
         tasks.push({...Object.fromEntries(['id','scope','parent','stage','status','reason','mode','revision','attempts','archived','calls','nextAt','pdfRetryAt','provenance'].map(k=>[k,t[k]])),canRollback:!!t.version&&!t.rolledBack&&t.status==='completed',canRevalidate:(t.status==='failed'&&/^output-/.test(t.reason||'')||t.status==='waiting'&&t.reason==='review-source-changed')&&!!t.response,title:(typeof p?.getField==='function'&&p.getField('title'))||t.parent});
       }
       const fulltext=isReader()&&moduleLink?.module?.available()?{reader:true,message:'阅读端 · 找全文请求通过 Zotero 同步交给 P520。'}:moduleLink?.module?.permitted()?moduleLink.module.status():{message:moduleLink?.message||'全文模块未启用'};
-      return {historicalBatch:historyStatus(),publishing:center.publishing(),alerts:{...engine.state.alerts},pairedReader:center.pairedReader(),fulltext,autoOrganizePDF:!!engine.state.autoOrganizePDF&&engine.state.editionScope===scope(Zotero.Libraries.userLibraryID),autoFetch:!!engine.state.fetchFrom,autoRepairPDF:engine.state.autoRepairPDF!==false,repairDelivery:!!engine.state.repairDelivery,resumePDF:engine.state.resumePDF!==false,role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,baselineCount:Object.keys(engine.state.baseline).length,lastAudit:engine.state.lastAudit,service:engine.state.service,connectionReady:!!config.baseURL.trim()&&!!config.model.trim(),contract:pack.id,reviveCancelledOnPDF:engine.state.reviveCancelledOnPDF!==false,tasks};
+      return {localQwen:localQwen(),historicalBatch:historyStatus(),publishing:center.publishing(),alerts:{...engine.state.alerts},pairedReader:center.pairedReader(),fulltext,autoOrganizePDF:!!engine.state.autoOrganizePDF&&engine.state.editionScope===scope(Zotero.Libraries.userLibraryID),autoFetch:!!engine.state.fetchFrom,autoRepairPDF:engine.state.autoRepairPDF!==false,repairDelivery:!!engine.state.repairDelivery,resumePDF:engine.state.resumePDF!==false,role:engine.state.role,paused:engine.state.paused,auto:engine.state.auto,baseline:!!engine.state.enabledAt,baselineCount:Object.keys(engine.state.baseline).length,lastAudit:engine.state.lastAudit,service:engine.state.service,connectionReady:!!config.baseURL.trim()&&!!config.model.trim(),contract:pack.id,reviveCancelledOnPDF:engine.state.reviveCancelledOnPDF!==false,tasks};
     },
     async consolidate(args,recursive,options={}){
       if(engine.state.role!=='executor')throw new Error('请在执行设备上整合笔记');
@@ -1345,9 +1401,20 @@ var LiteratureFlow = (() => {
       if(!valid()||patching)throw Error('已有任务正在执行');
       patching=true;
       try{
-        const at=Date.now(),piece=await request(item,t.stage,saved.input,pack,gaps);
+        const at=Date.now(),effort=effortFor('patch');
+        const call={at,generation,reason:'section-patch',effort};
+        (t.calls||=[]).push(call);await engine.save();
+        let piece;
+        try{
+          if(!valid())throw Error('补全任务已变化');
+          piece=await request(item,t.stage,saved.input,pack,gaps,false,effort);
+          call.result='received';call.tokens=C.totalTokens(piece.usage);
+        }catch(e){
+          call.result=/^(network-[a-z-]+|http-\d{3}|output-[a-z-]+)$/.test(e.message)?e.message:'request-error';
+          throw e;
+        }finally{call.ms=Date.now()-at;await engine.save();}
         const response=C.fillSections(saved.response,t.stage,pack,piece);
-        const next={...saved,generation:generation+1,response,patch:{at,model:piece.model,sections:gaps,previous:generation}};
+        const next={...saved,generation:generation+1,response,patch:{at,effort,model:piece.model,sections:gaps,previous:generation}};
         await engine.validateSaved(t,next);
         return await engine.serial(async()=>{
           await check();
@@ -1355,7 +1422,7 @@ var LiteratureFlow = (() => {
           const newPath=await engine.p.writeResponse(id,generation+1,next);
           if(!valid())throw Error('任务已变化，保留补全结果');
           t.generation++;t.response=newPath;t.cachedOnly=true;t.status='queued';t.reason='checking-saved-response';t.nextAt=0;
-          (t.calls||=[]).push({at,generation:t.generation,reason:'section-patch',result:'received',ms:Date.now()-at});
+          call.generation=t.generation;
           await engine.save();return true;
         });
       }finally{patching=false;}

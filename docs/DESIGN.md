@@ -36,7 +36,7 @@ flowchart LR
 - 用户消息保持 `prompt + "\n\n<Paper>\n" + fulltext + "\n</Paper>"`。
 - 系统消息及最终输出约束按运行包源码核对。
 - 保留旧 L1 数据可用性后缀、输出章节与结构化标签边界。
-- 请求为 `stream: false`；实际 enableTemperature、enableTopP、enableMaxTokens 均为 false，所以没有把偏好里残留的数值擅自加入请求。
+- 默认请求为 `stream: false`。0.27.3 起本机 Qwen 长请求的例外见[批次恢复说明](WORKFLOW_0270.md)。实际 enableTemperature、enableTopP、enableMaxTokens 均为 false，所以没有把偏好里残留的数值擅自加入请求。
 - 默认 reasoningEffort 不发送；没有加入 JSON Schema、工具调用或云端备用模型。
 - 当前请求总时限沿用 3000000 ms。没有模拟流式首 token / idle timeout。
 - 不静默截断：超过 500000 字符进入等待。这是新客户端的保守上限，不是宣称已复刻旧分段策略。

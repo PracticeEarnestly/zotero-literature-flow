@@ -513,3 +513,68 @@ test('Chinese guideline reviews require exact title and substantive structure, n
  assert(!C.structuredButler({...n,html:html.replaceAll('li','p')},{title}));
  assert(C.auxiliaryHead('S1\nA paper title\nSupporting Information\nTable S1.'));
 });
+test('local chat stream uses only final content and requires an intact single response',()=>{
+ const frame=(delta,finish_reason=null,id='m')=>'data: '+JSON.stringify({id,model:'test',choices:[{index:0,delta,finish_reason}]})+'\r\n\r\n';
+ const body=': keepalive\n'+frame({reasoning_content:'private'})+frame({content:'中文'})+frame({content:'\nOK'});
+ const stop=frame({},'stop'),usage='data: {"usage":{"total_tokens":9},"choices":[]}\n\n',end='data: [DONE]\n\n';
+ const data=C.chatStream(body+stop+usage+end);
+ assert.equal(data.choices[0].message.content,'中文\nOK');assert.equal(data.usage.total_tokens,9);
+ for(const bad of [body+stop,body+end,body+stop+body+end,body+frame({},'stop','other')+end,body+'data: {"error":{}}\n'+end,body+'data: {\n'+end])
+  assert.throws(()=>C.chatStream(bad),/stream/);
+ assert.equal(C.chatStream(body+frame({},'length')+end).choices[0].finish_reason,'length');
+});
+test('two long gateway failures cool down and stop without a third request',async()=>{
+ const f=fixture();await f.e.plan(f.item,1);const seen=[];
+ f.p.probe=async()=>{};f.p.request=async(...args)=>{seen.push(!!args[5]);for(let i=0;i<30;i++)f.advance();throw Error('http-502');};
+ await f.e.step();await f.e.step();assert.equal(seen.length,1);
+ f.advance();f.advance();await drain(f,6);
+ assert.deepEqual(seen,[false,true]);assert.equal(f.saved.tasks[0].status,'failed');assert.equal(f.commits,0);
+});
+test('effort tiers survive cooldowns and restarts, with at most one long timeout per tier',async()=>{
+ const f=fixture();await f.e.plan(f.item,1);const sent=[];f.p.effort=()=> 'xhigh';
+ f.p.probe=async()=>{};f.p.request=async(i,s,input,pack,gaps,slow,effort)=>{
+   sent.push([slow,effort]);throw Error('http-504');
+ };
+ let e=f.e;
+ for(let i=0;i<3;i++){
+  await e.step();assert.equal(sent.length,i+1);await e.step();assert.equal(sent.length,i+1);
+  f.advance();f.advance();e=new C.Engine(f.p,pack,f.saved);await e.recover();
+ }
+ await e.step();assert.deepEqual(sent,[[false,'xhigh'],[true,'medium'],[true,'low']]);
+ const t=e.state.tasks[0];assert.equal(t.status,'failed');assert.deepEqual(t.calls.map(x=>x.effort),['xhigh','medium','low']);
+ assert.equal(f.commits,0);
+});
+test('effort selection never lowers on a brief gateway error and does not affect other models',()=>{
+ const fail={effort:'xhigh',ms:50,result:'http-502'};
+ for(const code of ['network-timeout','http-408','http-504'])assert.equal(C.nextEffort('xhigh',{...fail,result:code}),'medium');
+ assert.equal(C.nextEffort('xhigh',fail),'xhigh');
+ assert.equal(C.nextEffort('xhigh',{...fail,effort:'medium'}),'medium');
+ assert.equal(C.nextEffort('medium',{...fail,ms:600000}),'medium');
+ assert.equal(C.nextEffort('medium',{...fail,effort:'medium',ms:600000}),'low');
+ assert.equal(C.nextEffort('xhigh',{...fail,ms:700000,result:'received'}),'xhigh');
+ assert.equal(C.nextEffort(undefined,{...fail,ms:700000}),undefined);
+ assert.equal(C.totalTokens({prompt_tokens:25,completion_tokens:3}),28);
+ assert.equal(C.totalTokens({prompt_tokens:0,completion_tokens:0}),0);
+ assert.equal(C.totalTokens({total_tokens:-1}),undefined);
+ assert.equal(C.totalTokens({prompt_tokens:5,completion_tokens:'3'}),undefined);
+});
+test('series checks identify ungrounded GEO numbers without rewriting the answer',()=>{
+ assert.deepEqual(C.unmatchedSeries('GSE12345 and GSE 56789','gse12345, GSE56789, GSE56779, GSE56779'),['GSE56779']);
+ assert.deepEqual(C.unmatchedSeries('No data','No accession or AGSE888'),[]);
+ assert.deepEqual(C.unmatchedSeries('GSE１２３４５','GSE12345'),[]);
+ assert.deepEqual(C.unmatchedSeries('', 'GSE12345'),[]);
+});
+test('GEO quality flag is local metadata and leaves the source and original model answer intact',async()=>{
+ const f=fixture(),answer=output('L1');answer.text='Series GSE23456. '+answer.text;
+ f.p.input=async()=>({text:'Study of GSE23455',complete:true,hash:'hash-a',mode:'PDF_TEXT'});
+ f.p.request=async()=>answer;await f.e.plan(f.item,1);await f.e.step();
+ const task=f.saved.tasks[0];assert.equal(task.status,'completed');
+ assert.deepEqual(task.provenance.unmatchedSeries,['GSE23456']);
+ assert.equal(f.responses.get(task.response).response.text,answer.text);
+ assert(f.item.notes[0].html.includes('GSE23456'));
+});
+test('unit checks flag prefix substitutions, normalize micro signs and avoid ambiguous or converted quantities',()=>{
+ for(const unit of ['µg','μg','ug'])assert.equal(C.changedUnits('Dose 5 mg/ml','浓度5 '+unit+'/mL').length,1);
+ for(const [src,out] of [['5 μg/ml','5 µg/mL'],['5 mg/ml and 5 μg/ml','5 μg/mL'],['5 mg/ml','5000 ug/ml'],['5 mg/ml','5 ng/L'],['15 mg/ml','5 ng/ml'],['0.5 mg/ml','5 ng/ml']])
+  assert.deepEqual(C.changedUnits(src,out),[]);
+});

@@ -7,7 +7,7 @@
   const actions={revalidate:'恢复已存结果',retry:'重试失败',cancel:'取消未完成',refresh:'复查等待项',archive:'归档记录',restore:'恢复显示'};
   const operations={revalidate:'boardSaved',retry:'boardRetry',cancel:'boardCancel',refresh:'boardRefresh',archive:'boardArchive',restore:'boardRestore'};
   const ended=r=>['done','completed','cancelled'].includes(r.state);
-  const problem=r=>r.reason!=='waiting-reading-only'&&(r.decision||r.fetchProblem||r.hold||['failed','review'].includes(r.state)||/^review-/.test(r.reason));
+  const problem=r=>r.checkSeries||r.checkUnits||r.reason!=='waiting-reading-only'&&(r.decision||r.fetchProblem||r.hold||['failed','review'].includes(r.state)||/^review-/.test(r.reason));
   let stageFilter='all';
   const inStage=r=>stageFilter==='all'||stageFilter===r.stage;
   const matches=(r,f)=>inStage(r)&&(f==='archived'?r.archived:!r.archived&&(f==='all'||f==='active'&&!ended(r)||
@@ -17,7 +17,8 @@
     a==='cancel'?!ended(r)&&r.state!=='review'&&(r.stage!=='PDF'||r.state!=='failed'):
     a==='revalidate'?r.available&&r.canRevalidate:a==='refresh'&&!r.decision&&r.available&&r.state==='waiting'&&/^(waiting-|review-pdf-repair-)/.test(r.reason));
   const label=r=>r.reason==='waiting-reading-only'?'仅读':r.decision?'需确认':r.state==='waiting_auth'?'等待登录':states[r.state]||r.state;
-  const reason=r=>r.pdfRetryAt&&r.state==='waiting'?(reasonLabels[r.reason]||'PDF 下载暂缓')+' 下次检查不早于 '+time(r.pdfRetryAt):r.hold?'已关闭自动继续，可手动复查':r.fetchProblem?'自动获取未确认，请检查全文记录':({'native-missing':'Zotero 未找到全文','jlss-failed':'聚联获取失败，详见全文记录','pdf-download':'下载异常，请核对附件'})[r.reason]||reasonLabels[r.reason]||states[r.reason]||r.reason||'';
+  const review=r=>[r.checkSeries?'GEO 编号未在输入中找到':'',r.checkUnits?'浓度单位与输入不一致':''].filter(Boolean).join('、');
+  const reason=r=>review(r)?review(r)+'，请核对':r.pdfRetryAt&&r.state==='waiting'?(reasonLabels[r.reason]||'PDF 下载暂缓')+' 下次检查不早于 '+time(r.pdfRetryAt):r.hold?'已关闭自动继续，可手动复查':r.fetchProblem?'自动获取未确认，请检查全文记录':({'native-missing':'Zotero 未找到全文','jlss-failed':'聚联获取失败，详见全文记录','pdf-download':'下载异常，请核对附件'})[r.reason]||reasonLabels[r.reason]||states[r.reason]||r.reason||'';
   const time=at=>at?new Date(at).toLocaleString('zh-CN',{hour12:false}):'暂无记录';
   const pageSize=50;
   let page=0;
@@ -60,12 +61,17 @@
       $(id).textContent=actions[a]+(count?' ('+count+')':'');
     }
   }
+  function usage(c){
+    return [c.effort||'强度未记录',c.ms!=null?Math.round(c.ms/1000)+' 秒':'',
+      c.tokens!=null?c.tokens.toLocaleString()+' Token':c.result?'Token 未报告':''].filter(Boolean).join(' · ');
+  }
   function history(p){
     const lines=[];
     for(const r of p.rows){
       const prefix=r.stage+' · ';
+      if(review(r))lines.push({at:r.history?.at(-1)?.at,detail:prefix+reason(r)});
       for(const e of r.history||[])lines.push({at:e.at,detail:prefix+(states[e.state||e.status]||e.state||e.status)+' '+(reasonLabels[e.reason]||e.reason||'')});
-      for(const c of r.calls||[])lines.push({at:c.at,detail:prefix+'模型请求 '+(c.result==='received'?'已返回':reasonLabels[c.result]||c.result||'等待结果')+(c.ms?' · '+Math.round(c.ms/1000)+' 秒':'')});
+      for(const c of r.calls||[])lines.push({at:c.at,detail:prefix+(c.patch?'章节补全 ':'模型请求 ')+(c.result==='received'?'已返回':reasonLabels[c.result]||c.result||'等待结果')+' · '+usage(c)});
       if(!r.history?.length)lines.push({detail:prefix+label(r)+' '+reason(r)});
       if(!ended(r)&&!r.decision&&r.nextAt>Date.now())lines.push({at:r.nextAt,detail:prefix+'下次复查（预计）'});
       if(r.retryAfter)lines.push({at:r.retryAfter,detail:prefix+'计划复查额度'});
@@ -119,6 +125,7 @@
       const cell=add(tr,'td',''),title=add(cell,'button',p.title);title.className='boardTitle';
       title.disabled=p.rows.every(r=>!r.available);title.title=title.disabled?'执行端原条目不可用':'定位 '+p.key;title.onclick=()=>api.locatePaper(p.key).catch(e=>message(e.message));
       const issues=[...new Set(p.rows.filter(r=>!r.archived&&!ended(r)&&r.reason!==r.state).map(reason).filter(Boolean))];
+      for(const r of p.rows)if(review(r)&&!r.archived)issues.push(r.stage+' '+reason(r));
       const planned=p.rows.filter(r=>!r.archived&&!ended(r)&&!r.decision).map(r=>Number(r.retryAfter||r.pdfRetryAt||r.nextAt)).filter(t=>t>Date.now());
       if(planned.length)issues.push('预计复查 '+time(Math.min(...planned)));
       add(cell,'div',[p.key,...(title.disabled?['原条目不可用 · 仅保留历史']:[]),...issues].join(' · ')).className='hint';
@@ -133,7 +140,8 @@
         const td=add(tr,'td',row?label(row)+(row.archived?' (归档)':''):stage==='PDF'&&file?file:'—');
         if(row){
           td.classList.toggle('boardMuted',!matches(row,filter));
-          td.title=reason(row);
+          const call=row.calls?.at(-1);
+          td.title=[reason(row),call&&usage(call)].filter(Boolean).join(' · ');
           if(problem(row)&&matches(row,filter))td.classList.add('boardProblem');
           if(row.available&&row.state==='completed'&&stage!=='PDF'){
             const label=td.textContent;td.textContent='';
@@ -141,6 +149,7 @@
             note.className='noteLink';note.title='在本机打开 '+stage+' 笔记';
             note.onclick=()=>api.openStage(p.key,stage).catch(e=>message(e.message));
           }else if(matches(row,filter))td.classList.add('boardMatch');
+          if(call?.effort)add(td,'div',(call.patch?'补全 ':'')+call.effort).className='hint';
         }
       }
       add(add(tr,'td',''),'button','历史').onclick=()=>history(p);

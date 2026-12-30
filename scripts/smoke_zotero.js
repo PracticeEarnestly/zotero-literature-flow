@@ -80,6 +80,25 @@ async function testFlow(){
       }
     }
     r.layout=true;
+    await api.configure({role:'executor',model:'Qwen3.8-27B-FP8',baseURL:'http://localhost:9527/v1'},'');
+    for(let i=0;i<20&&el('reasoningSettings').hidden;i++)await wait(200);
+    expect(!el('reasoningSettings').hidden,'effort controls');
+    el('reasoningSettings').open=true;
+    const checked=()=>Array.from(el('effortRows').querySelectorAll('input:checked'),n=>n.value).join('/');
+    expect(checked()==='medium/medium/xhigh/medium','effort defaults');
+    el('effortRows').querySelector('input[name="effort-L1"][value="low"]').click();
+    el('saveEfforts').click();await wait(120);
+    expect((await api.settings()).config.efforts.L1==='low','effort saved');
+    el('resetEfforts').click();el('saveEfforts').click();await wait(120);
+    expect((await api.settings()).config.efforts.L1==='medium','effort reset');
+    for(const width of [760,1000]){
+      panel.resizeTo(width,760);await wait(220);
+      const choices=Array.from(el('effortRows').querySelectorAll('label'),n=>n.getBoundingClientRect());
+      expect(choices.length===12&&choices.every(a=>a.width>0&&a.left>=0&&a.right<=panel.innerWidth),'effort bounds');
+      for(const a of choices)for(const b of choices)if(a!==b)expect(a.right<=b.left||a.left>=b.right||a.bottom<=b.top||a.top>=b.bottom,'effort overlap');
+    }
+    r.efforts=checked();el('reasoningSettings').open=false;
+    await api.configure({role:'executor',model:'fixture',baseURL:'http://localhost:9527/v1'},'');
     const pref='extensions.zotero.fullTextFlow.retrievalStrategy';
     Zotero.Prefs.set(pref,'zotero_only');
     expect(Zotero.Prefs.get(pref)==='zotero_only','offline acquisition policy');

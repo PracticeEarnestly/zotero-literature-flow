@@ -55,6 +55,9 @@ Object.assign(reasonLabels,{
   'review-pdf-identity':'PDF 与文献不符，请在全文任务中心核对','review-pdf-damaged':'文件未通过 PDF 结构检查，请核对原件','waiting-pdf-check':'正在核验 PDF',
   'review-interrupted-request':'上次请求中断，未找到结果。请核对后再请求',
   'network-request-failed':'网络连接失败','http-429':'模型服务限流','http-401':'请检查模型服务凭据',
+  'http-502':'模型网关未收到有效响应，长文可能超时','http-504':'模型网关超时',
+  'network-timeout':'模型请求超时','network-stream-interrupted':'模型响应中断，未写入残缺内容',
+  'output-invalid-stream':'模型响应格式异常，未写入笔记',
   'http-503':'模型服务暂不可用','waiting-stale-index':'全文索引需更新',
   'initial':'首次请求','received':'已收到响应','request-error':'请求异常'
 });
@@ -204,6 +207,14 @@ $('historyPlan').onclick=async()=>{
     if(report===fullReport&&await api.startHistory(preview.token,preview.items.map(x=>x.key),v=>confirm(
       '依次补齐 '+v.count+' 篇，最多 '+v.stages+' 个阶段。将调用模型并新建独立笔记，保留原笔记和附件。\n'+titles.join('\n'))))await refreshQueue();
   }catch(e){message(e.message);}finally{$('historyPlan').disabled=false;}
+};
+for(const id of ['resumeHistory','retryHistory'])$(id).onclick=async()=>{
+  const job=queueState?.historicalBatch;
+  try{
+    if(job&&await api.resumeHistory(job.id,id==='retryHistory',v=>confirm(
+      (v.retry?'重新请求 '+v.retry+' 的 '+v.stage+'，再':'保留暂留项，')+'继续原批次剩余 '+v.remaining+' 篇？逐篇复核来源，可能调用模型。已有笔记保留。'
+    )))await refreshQueue();
+  }catch(e){message(reasonLabels[e.message]||e.message);}
 };
 $('stopHistory').onclick=async()=>{try{if(confirm('停止安排后续阶段？当前已入队的任务可在任务中心取消。')){await api.stopHistory();await refreshQueue();}}catch(e){message(e.message);}};
 let auditRows=[];
@@ -452,10 +463,12 @@ function renderQueue(){
       if(t.status==='waiting'&&t.nextAt&&/^(network-|http-)/.test(t.reason))node(info,'div','下次尝试不早于 '+new Date(Math.max(t.nextAt,queueState.service?.until||0)).toLocaleString(),'hint');
       if(t.provenance){
         const v=t.provenance;
+        if(v.changedUnits?.length)node(info,'div','请核对浓度单位 · '+v.changedUnits.join('、'),'hint');
+        if(v.unmatchedSeries?.length)node(info,'div','请核对原文，以下编号未在输入中找到 · '+v.unmatchedSeries.join('、'),'hint');
         node(info,'div',[v.model,v.prompt,v.mode,v.pdf,v.attachment,v.characters+' 字符',v.at&&new Date(v.at).toLocaleString(),v.patch?'局部补全':''].filter(Boolean).join(' · '),'hint');
       }
       for(const call of t.calls||[]){
-        const text=[new Date(call.at).toLocaleString(),reasonLabels[call.reason]||call.reason,reasonLabels[call.result]||call.result||'未结束',call.ms==null?'':(call.ms/1000).toFixed(1)+' 秒',call.tokens==null?'Token 未报告':call.tokens+' Token'];
+        const text=[new Date(call.at).toLocaleString(),reasonLabels[call.reason]||call.reason,call.effort||'强度未记录',reasonLabels[call.result]||call.result||'未结束',call.ms==null?'':(call.ms/1000).toFixed(1)+' 秒',call.tokens==null?'Token 未报告':call.tokens+' Token'];
         node(info,'div',text.filter(Boolean).join(' · '),'hint');
       }
       const actions=node(line,'div',undefined,'task-actions');
@@ -549,9 +562,13 @@ $('acquireMissing').addEventListener('click',async()=>{
 async function refreshQueue(){
   if(queueBusy)return;queueBusy=true;
   try{queueState=await api.queue();renderAutomation();const roles={executor:'执行端','reader-standby':'阅读 / 待机',disabled:'停用'};
+    $('reasoningSettings').hidden=queueState.role!=='executor'||!queueState.localQwen;
     const job=queueState.historicalBatch;
     $('historyProgress').textContent=job?'历史补齐 · '+job.status+' · 完成 '+job.done+' / '+job.total+' 篇 · 暂留 '+job.held+' 篇'+(job.current?' · '+job.current.split('/').pop():''):'';
+    if(job?.held)$('historyProgress').textContent+=' · 最近暂留原因 '+(reasonLabels[job.why]||job.why);
     $('stopHistory').hidden=job?.status!=='分批处理中';
+    $('resumeHistory').hidden=!job?.canResume;
+    $('retryHistory').hidden=!job?.retry;
     const ft=queueState.fulltext;
     $('fulltextStatus').textContent=ft.message||[ft.strategy,'未结束 '+ft.active+' 篇','等待额度 '+ft.quota+' 篇','等待登录 '+ft.auth+' 篇','失败 '+ft.failed+' 篇',
       ft.auth?'队列已保留，会自动复查。可点击聚联登录':ft.verifiedAt?'API 最近可用 '+new Date(ft.verifiedAt).toLocaleString():'有任务时自动检查登录状态'].join(' · ');
@@ -654,7 +671,30 @@ $('mergeApply').addEventListener('click',async()=>{
 $('mergeClose').addEventListener('click',()=>{if(mergeBusy)return;$('mergePreviewSection').hidden=true;mergePreview=null;$('mergeApply').textContent='确认合并并移入回收站';message('已关闭合并预览，未修改笔记。');});
 button('exportMarkdown',()=>api.exportMarkdown(window,args,$('recursive').checked));
 button('report',()=>api.exportReport(window,args,$('recursive').checked));
+const effortNames={L1:'快速阅读',L2:'证据卡片',L3:'深度精读',patch:'章节补全'};
+function showEfforts(values){
+  const box=$('effortRows');box.replaceChildren();
+  for(const [key,label] of Object.entries(effortNames)){
+    const group=make('fieldset'),legend=make('legend');legend.textContent=key==='patch'?label:key+' · '+label;
+    group.appendChild(legend);
+    for(const [level,title] of Object.entries({low:'低',medium:'中',xhigh:'最高'})){
+      const option=make('label'),radio=make('input');
+      radio.type='radio';radio.name='effort-'+key;radio.value=level;radio.checked=values[key]===level;
+      radio.onchange=()=>{$('effortFeedback').textContent='尚未保存';};
+      option.append(radio,title+' '+level);group.appendChild(option);
+    }
+    box.appendChild(group);
+  }
+}
+$('resetEfforts').onclick=()=>{showEfforts({L1:'medium',L2:'medium',L3:'xhigh',patch:'medium'});$('effortFeedback').textContent='已填入推荐值，尚未保存';};
+$('saveEfforts').onclick=async()=>{
+  try{
+    const values=Object.fromEntries(Object.keys(effortNames).map(k=>[k,document.querySelector('input[name="effort-'+k+'"]:checked')?.value]));
+    await api.saveEfforts(values);$('effortFeedback').textContent='已保存，从下一次请求生效';
+  }catch(e){$('effortFeedback').textContent=e.message;}
+};
 async function loadSettings(){
+  showEfforts((await api.settings()).config.efforts);
   if(initialAction==='merge'){
     latest=await api.settings();$('role').value=latest.role;$('baseURL').value=latest.config.baseURL;$('model').value=latest.config.model;await loadExclusions();await refreshQueue();await openMergePreview();return;
   }
