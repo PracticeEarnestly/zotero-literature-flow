@@ -2,11 +2,9 @@
 
 [全库巡检与任务恢复](docs/WORKFLOW_0270.md) · [从旧版迁移](docs/MIGRATION.md) · [双机配置与提醒](docs/WORKFLOW_0120.md) · [重复 PDF 和批注](docs/PDF_SELECTION_AND_DUPLICATES.md)
 
-**0.29.0 测试通过版**　[文献健康中心使用说明](docs/WORKFLOW_0290.md) · [安装包](dist/zotero-literature-flow-0.29.0.xpi) · [SHA-256](dist/zotero-literature-flow-0.29.0.xpi.sha256)
+**0.29.0 正式版**　[下载安装包](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.29.0/zotero-literature-flow-0.29.0.xpi) · [SHA-256](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.29.0/zotero-literature-flow-0.29.0.xpi.sha256) · [发布说明](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/tag/v0.29.0)
 
-执行端在「文献健康中心」点「全库只读巡检」，可按来源风险、正式版候选、数据编号、历史缺项和索引异常筛选。点击题名定位原条目。编号修正需逐条确认并先备份，历史补齐和重建索引可分批预览。此版本未进入自动更新通道。
-
-**0.27.6 正式版**　[下载安装包](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.27.6/zotero-literature-flow-0.27.6.xpi) · [SHA-256](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.27.6/zotero-literature-flow-0.27.6.xpi.sha256) · [发布说明](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/tag/v0.27.6)
+**0.29.0 新增[文献健康中心](docs/WORKFLOW_0290.md)。** 执行端点击「全库只读巡检」，可按全文来源风险、正式版候选、数据编号、历史缺项和索引异常筛选。点击题名可定位到 Zotero 条目。修正 GEO 编号前需逐条确认，插件会先备份原笔记。历史补齐和索引重建支持分批预览。
 
 **0.27.6 支持从「需要处理」直接定位文献。** 点击标题或下方的异常说明，Zotero 会选中对应条目。右侧「查看原因」仍可单独展开详情，展开后的标题也可点击。定位操作不会重试任务。
 
