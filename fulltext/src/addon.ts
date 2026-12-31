@@ -106,7 +106,7 @@ export class FullTextFlowAddon {
       auth: entries.filter(e=>e.state==="waiting_auth").length,
       verifiedAt: JLSSClient.lastVerified(),
       quota: entries.filter(e=>e.state==="waiting_quota").length,
-      failed: entries.filter(e=>e.state==="failed").length };
+      failed: entries.filter(e=>e.state==="failed" && !this.engine.archived(e)).length };
   }
   open(action: string, win = Zotero.getMainWindow()) {
     if (!this.available() || (this.reader && action === "login")) throw new Error("请在执行端登录聚联。");

@@ -27,9 +27,9 @@ export class TaskManager {
         hasToken: !reader && await AuthManager.hasToken(),
         hasCredentials: !reader && await AuthManager.hasCredentials(),
         active: QueueStore.active().length,
-        counts: QueueStore.countByState()
+        counts: QueueStore.countByState(engine.archived)
       }),
-      getRows: () => QueueStore.load().map(e => ({
+      getRows: () => QueueStore.load().filter(e => !engine.archived(e)).map(e => ({
         itemKey: e.itemKey,
         libraryID: e.libraryID,
         title: e.title || e.queryText,

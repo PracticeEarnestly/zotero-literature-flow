@@ -20,6 +20,7 @@ Object.assign(reasonLabels,{
   'review-auxiliary':'疑似补充材料，已阻止分析，请核对附件角色',
   'waiting-source-update':'正在复查已确认的来源',
   'section-patch':'仅补全缺失章节',
+  'output-invalid-patch':'章节补全未通过校验，已保留原结果',
   'waiting-pdf-repair':'PDF 疑似截断，等待重新检查。',
   'waiting-pdf-repaired':'已备份并修复 PDF，正在复查全文索引。',
   'review-pdf-repair-restored':'已恢复原件，暂停自动替换。需要时请在 PDF 健康检查中重新勾选。',
@@ -135,7 +136,8 @@ async function renderSourceCatalog(){
   file.onchange=selectRole;selectRole();
   fill(pdf,rows.filter(a=>a.type==='application/pdf'&&!a.supplementary&&!a.link),'请选择主文 PDF',previous[0]);fill(md,rows.filter(a=>a.markdown),'不绑定全文文本',previous[1]);fill(cache,rows.filter(a=>a.cache),'请选择 MinerU ZIP',previous[2]);
   if(!pdf.value){const candidate=rows.filter(a=>a.type==='application/pdf'&&!a.link&&a.available&&!a.supplementary);if(candidate.length===1)pdf.value=candidate[0].key;}
-  $('attachments').textContent=rows.length?rows.map(a=>{const type=a.type==='application/pdf'?'PDF':a.cache?'MinerU 缓存':a.markdown?'文本':'其他';const local=a.link?'网页链接':a.available?'本机可用':'本机未下载';const pages=a.pages&&Number.isFinite(a.pages.total)?` · 索引 ${a.pages.indexedPages??'?'} / ${a.pages.total} 页`:'';return `${type} · ${a.title||a.key} · ${local}${pages}${a.textChars===0?' · 无可读全文，可能为扫描件':''}${a.supplementary?' · 可能为补充材料':''}`;}).join('\n'):'请选择一篇文献以检查附件。';
+  for(const id of ['saveOCR','restoreOCR'])$(id).disabled=queueState?.role!=='executor';
+  $('attachments').textContent=rows.length?rows.map(a=>{const type=a.type==='application/pdf'?'PDF':a.cache?'MinerU 缓存':a.markdown?'文本':'其他';const local=a.link?'网页链接':a.available?'本机可用':'本机未下载';const pages=a.pages&&Number.isFinite(a.pages.total)?` · 索引 ${a.pages.indexedPages??'?'} / ${a.pages.total} 页`:'';return `${type} · ${a.title||a.key} · ${local}${pages}${a.ocrSaved?' · OCR 已备份':''}${a.textChars===0?' · 无可读全文，可能为扫描件':''}${a.supplementary?' · 可能为补充材料':''}`;}).join('\n'):'请选择一篇文献以检查附件。';
   clearCachePreview();$('cacheStatus').textContent='请选择 PDF 和缓存，然后检查来源与页数。';$('bind').disabled=queueState?.role!=='executor';
 }
 let fullReport=null,scanFilter='',scanLimit=50;
@@ -474,6 +476,7 @@ async function showProblem(t){
   try{const d=await api.diagnoseTask(t.id),lines=[reasonLabels[t.reason]||t.reason||'需要处理'];
     if(repairWaiting(t))lines.push('处理后点击“复查 PDF”。复查不会绕过下载间隔。PDF 恢复后，原阅读任务会继续。'+repairTime(t));
     else if(!d.saved)lines.push('没有可用的已存模型结果。');
+    else if(d.normalizedHeadings)lines.push('标题格式已可自动修复。请检查已存结果，无需重新请求模型。');
     else if(t.reason==='output-missing-sections')lines.push(d.missingSections.length?'缺失或没有正文的必需章节：\n'+d.missingSections.map(x=>'• '+x).join('\n'):'所需章节均可识别；可尝试检查已存结果。');
     else if(t.reason==='review-source-changed'&&d.source){if(d.source.error)lines.push('当前来源：'+(reasonLabels[d.source.error]||d.source.error));else lines.push('PDF 附件：'+(d.source.samePDF?'相同':'不同')+'；已保存 / 当前正文：'+d.source.oldChars+' / '+d.source.currentChars+' 字符。',d.source.same?'正文一致或仅分页符不同；可以检查已存结果。':'正文或来源有变化；核对后可重新请求。');}
     else lines.push('请按任务原因处理；已保存的结果与原有笔记不会被此检查修改。');details.textContent=lines.join('\n');
@@ -575,10 +578,10 @@ function renderQueue(){
         if(v.possibleCitations?.length)node(info,'div','可能与参考文献序号连写，请核对 · '+v.possibleCitations.join('、'),'hint');
         if(v.changedUnits?.length)node(info,'div','请核对浓度单位 · '+v.changedUnits.join('、'),'hint');
         if(v.unmatchedSeries?.length)node(info,'div','请核对原文，以下编号未在输入中找到 · '+v.unmatchedSeries.join('、'),'hint');
-        node(info,'div',[v.model,v.prompt,v.mode,v.pdf,v.attachment,v.characters+' 字符',v.at&&new Date(v.at).toLocaleString(),v.patch?'局部补全':''].filter(Boolean).join(' · '),'hint');
+        node(info,'div',[v.model,v.prompt,v.mode,v.pdf,v.attachment,v.characters+' 字符',v.at&&new Date(v.at).toLocaleString(),v.patch?'局部补全':'',v.normalizedHeadings?'已修复标题格式':''].filter(Boolean).join(' · '),'hint');
       }
       for(const call of t.calls||[]){
-        const text=[new Date(call.at).toLocaleString(),reasonLabels[call.reason]||call.reason,call.effort||'强度未记录',reasonLabels[call.result]||call.result||'未结束',call.ms==null?'':(call.ms/1000).toFixed(1)+' 秒',call.tokens==null?'Token 未报告':call.tokens+' Token'];
+        const text=[new Date(call.at).toLocaleString(),call.automatic?'自动补全缺失章节':reasonLabels[call.reason]||call.reason,call.effort||'强度未记录',reasonLabels[call.result]||call.result||'未结束',call.ms==null?'':(call.ms/1000).toFixed(1)+' 秒',call.tokens==null?'Token 未报告':call.tokens+' Token'];
         if(call.stream?.requested)text.push(call.stream.done?'流式完成 · '+call.stream.frames+' 个事件 · '+call.stream.contentFrames+' 个正文片段':
           call.stream.format==='json'?'请求流式，返回 JSON':call.result?'流式未完成':'已请求流式');
         node(info,'div',text.filter(Boolean).join(' · '),'hint');
@@ -675,6 +678,8 @@ async function refreshQueue(){
   if(queueBusy)return;queueBusy=true;
   try{queueState=await api.queue();renderAutomation();const roles={executor:'执行端','reader-standby':'阅读 / 待机',disabled:'停用'};
     $('reasoningSettings').hidden=queueState.role!=='executor'||!queueState.localQwen;
+    $('autoPatch').checked=queueState.autoPatch!==false;
+    $('autoPatch').disabled=queueState.paused||!queueState.localQwen;
     const job=queueState.historicalBatch;
     $('historyProgress').textContent=job?'历史补齐 · '+job.status+' · 完成 '+job.done+' / '+job.total+' 篇 · 暂留 '+job.held+' 篇'+(job.current?' · '+job.current.split('/').pop():''):'';
     if(job?.held)$('historyProgress').textContent+=' · 最近暂留原因 '+(reasonLabels[job.why]||job.why);
@@ -757,6 +762,13 @@ button('setFileRole',async()=>{
     await api.setPDFRole(args,key,role);message('附件角色已保存');
   }
 });
+button('saveOCR',async()=>{
+  const result=await api.manageOCR(args,$('pdfKey').value,'save',v=>confirm('请确认已核对主文 '+v.pdf+' 的 OCR 文字，共 '+v.pages+' 页、'+v.characters+' 字符。保存本地副本并允许日后恢复缺失索引？'));
+  if(result)message('OCR 索引已备份并校验。');
+});
+button('restoreOCR',async()=>{
+  if(confirm('仅在 PDF 匹配、索引文字缺失时恢复。继续？'))message(await api.manageOCR(args,$('pdfKey').value,'restore')?'OCR 索引已恢复并校验。':'没有可恢复的备份，或当前已有索引文字。');
+});
 button('bind',async()=>{if(!$('pdfKey').value)throw new Error('请选择主文 PDF');if(confirm('确认所选全文来自该主文 PDF，并且正文完整？仅发送文字，不发送图像。')){await api.bind(args,$('pdfKey').value,$('markdownKey').value);message('来源绑定已保存');}});
 function clearCachePreview(){cachePreview=null;$('importCache').disabled=true;$('cacheOverride').checked=false;$('cacheOverrideLabel').hidden=true;$('cacheExcerptSection').hidden=true;$('cacheExcerpt').textContent='';$('cacheProvenance').textContent='';}
 function updateCacheImport(){const needs=cachePreview&&(cachePreview.missingCount>0||!cachePreview.pdfPages);$('importCache').disabled=!cachePreview||queueState?.role!=='executor'||!!needs&&!$('cacheOverride').checked;}
@@ -799,6 +811,7 @@ function showEfforts(values){
     box.appendChild(group);
   }
 }
+$('autoPatch').onchange=async()=>{try{await api.setAutoPatch($('autoPatch').checked);$('effortFeedback').textContent='自动补全设置已保存';}catch(e){message(e.message);await refreshQueue();}};
 $('resetEfforts').onclick=()=>{showEfforts({L1:'medium',L2:'medium',L3:'xhigh',patch:'medium'});$('effortFeedback').textContent='已填入推荐值，尚未保存';};
 $('saveEfforts').onclick=async()=>{
   try{

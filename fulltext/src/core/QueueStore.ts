@@ -240,9 +240,9 @@ export class QueueStore {
     return entries.length - kept.length;
   }
 
-  static countByState() {
+  static countByState(omit: (e: QueueEntry) => boolean = () => false) {
     const result: Record<string, number> = {};
-    for (const e of this.load()) result[e.state] = (result[e.state] || 0) + 1;
+    for (const e of this.load()) if (!omit(e)) result[e.state] = (result[e.state] || 0) + 1;
     return result;
   }
 }

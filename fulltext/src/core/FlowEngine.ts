@@ -19,6 +19,7 @@ type RecordMatch = {
 };
 
 export class FlowEngine {
+  archived: (entry: QueueEntry) => boolean = () => false;
   enabled = () => true;
   private initial: any = null;
   private pendingPoll: any = null;

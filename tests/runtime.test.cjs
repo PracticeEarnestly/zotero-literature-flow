@@ -19,7 +19,7 @@ function runtime(acquisition){
  Components.classes['@mozilla.org/security/hash;1'].createInstance=()=>({SHA256:1,init(){this.h=crypto.createHash('sha256');},update(b){this.h.update(b);},finish(){return this.h.digest('latin1');}});
  const IOUtils={exists:async p=>files.has(p),read:async p=>Buffer.from(files.get(p)),copy:async(a,b)=>files.set(b,files.get(a)),readUTF8:async p=>{if(!files.has(p))throw new Error('not found');return files.get(p);},writeUTF8:async(p,v)=>files.set(p,v),makeDirectory:async()=>{},stat:async()=>({size:3,lastModified:123})};
  const context=vm.createContext({acquisition,Zotero,Services,Components,IOUtils,PathUtils:path.posix,TextEncoder,AbortController,rootURI:'resource://test/',setTimeout:(fn,ms)=>{const id=++timerID;timers.push({id,fn,ms});return id;},clearTimeout:id=>{const index=timers.findIndex(t=>t.id===id);if(index>=0)timers.splice(index,1);},ChromeUtils:{importESModule:()=>({FilePicker:class{modeOpen=0;modeSave=1;returnCancel=1;file='/export.json';init(){}appendFilter(){}async show(){return 0;}}})},fetch:async(url,options)=>{assert(!tx);requests++;return {ok:true,json:async()=>url.endsWith('/models')?{data:[{id:'test'}]}:{choices:[{finish_reason:'stop',message:{content:'A supported finding.\nDATA_AVAILABILITY: NotReported\nDATA_ACCESSION: Not reported\nZOTERO_TAGS_JSON_START\n{"evidence":["Evidence:E2"]}\nZOTERO_TAGS_JSON_END'}}]}};}});
- for(const f of ['lib/markdown-it.min.js','core.js','notes.js','center.js','health.js','review.js','editions.js','workflow.js'])vm.runInContext(fs.readFileSync('addon/content/'+f,'utf8'),context,{filename:f});
+ for(const f of ['lib/markdown-it.min.js','core.js','notes.js','center.js','health.js','review.js','ocr.js','editions.js','workflow.js'])vm.runInContext(fs.readFileSync('addon/content/'+f,'utf8'),context,{filename:f});
  return {context,Zotero,Services,logins,files,items,menus,timers,parent,lib,collections,openedNotes,get requests(){return requests;},get saves(){return saves;},get commits(){return commits;},get args(){return args;},async start(){await context.LiteratureFlow.startup();menus[0].menus[0].menus[0].onCommand(null,{items:[parent]});},async configure(){await args.api.configure({role:'executor',baseURL:'http://localhost:9527/v1',model:'test'},'local-test-key');await args.api.resume();},async tick(){await timers.shift().fn();}};
 }
 test('host adapter startup is standby, menus register once, selection is read-only',async()=>{const r=runtime();await r.start();assert.equal(r.menus.length,3);const v=await r.args.api.view(r.args,false);assert.equal(v.role,'reader-standby');assert.equal(r.requests,0);assert.equal(r.saves,0);assert.equal(v.items[0].input.mode,'PDF_TEXT');await r.context.LiteratureFlow.shutdown();});
@@ -1042,4 +1042,129 @@ test('MinerU empty, merged and protected caches stay distinct and never bind or 
  f.pdf.attachmentFilename='supplementary.pdf';
  assert((await findings()).some(a=>a.group==='aux'));assert.equal(f.imports,0);
  await assert.rejects(r.args.api.previewMinerU(r.args,'PDF00001','ZIP00001'));
+});
+
+async function localHistoryPatch(){
+ const r=await historyFixture(),api=r.args.api;
+ await api.configure({role:'executor',baseURL:'http://localhost:9527/v1',model:'Qwen3.8-27B-FP8'});
+ await api.resume();
+ const p=await api.previewHistory([1]);await api.startHistory(p.token,[p.items[0].key],()=>true);
+ await r.tick();
+ const sent=[];
+ r.context.fetch=async(url,opts)=>{
+   const request=JSON.parse(opts.body);sent.push(request);
+   const body=sent.length===1?pack.stages.L2.sections.map((s,i)=>i===9?'## 10. Custom subject':'## '+s+'\nEvidence here.').join('\n')+'\nZOTERO_TAGS_JSON_START\n{}\nZOTERO_TAGS_JSON_END':'## Mechanistic Chain\nMechanistic chain not established.';
+   return {ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content:body}}]})};
+ };
+ return {r,api,sent};
+}
+test('fresh local historical L2 patches exactly one missing slot and completes the batch',async()=>{
+ const {r,api,sent}=await localHistoryPatch();
+ await r.tick();await r.tick();await r.tick();
+ const t=(await api.queue()).tasks.at(-1);
+ assert.equal(sent.length,2,JSON.stringify([t.status,t.reason]));assert.equal(sent[1].reasoning_effort,'medium');
+ assert.match(sent[1].messages[0].content,/## Mechanistic Chain/);
+ assert.equal(t.status,'completed',t.reason);assert(t.provenance.patch);assert(t.calls[1].automatic);
+ assert.equal(api.historyStatus().done,1);assert.equal(api.historyStatus().held,0);assert.equal(r.commits,2);
+ assert([...r.files].some(([k,v])=>k.endsWith(t.id+'-0.json')&&v.includes('Custom subject')));
+});
+test('opt out preserves failed output and explicit patch reconciles a finished held batch',async()=>{
+ const {r,api,sent}=await localHistoryPatch();api.setAutoPatch(false);
+ await r.tick();await r.tick();
+ assert.equal(sent.length,1);assert.equal(api.historyStatus().held,1);
+ const t=(await api.queue()).tasks.at(-1);
+ await api.patchTask(t.id,()=>true);await r.tick();assert.equal(sent.length,2);
+ assert.equal(api.historyStatus().done,1);assert.equal(api.historyStatus().held,0);
+});
+test('invalid automatic fragment cannot repeat or overwrite existing content',async()=>{
+ const {r,api,sent}=await localHistoryPatch();const call=r.context.fetch;
+ r.context.fetch=async(...args)=>{const v=await call(...args);if(sent.length===2)v.json=async()=>({choices:[{finish_reason:'stop',message:{content:'## Wrong Section\nDo not save.'}}]});return v;};
+ for(let i=0;i<5;i++)await r.tick();
+ assert.equal(sent.length,2);assert.equal(r.commits,1);assert.equal(api.historyStatus().held,1);
+ const t=(await api.queue()).tasks.at(-1);await api.taskAction([t.id],'revalidate');await r.tick();assert.equal(sent.length,2);
+});
+async function ocrFixture(){
+ const r=runtime();await r.start();await r.configure();
+ const a=r.items.get(2),f=r.Zotero.Fulltext;
+ Object.assign(a,{libraryID:1,isImportedAttachment:()=>true});
+ r.Zotero.Items.getByLibraryAndKeyAsync=async()=>a;
+ r.files.set('/cache/pdf','An independently verified page of scanned text.\fAnother verified page with enough words to search.');
+ f.getPages=async()=>({indexedPages:2,total:2});
+ f.getItemVersion=async()=>0;f.getSyncedContentCacheFile=()=>({path:'/pending'});
+ f.setItemContent=async(lib,key,data,version)=>r.files.set('/pending',JSON.stringify({text:data.content,totalPages:data.totalPages,version}));
+ f.indexSyncedContent=async id=>{assert.equal(id,2);r.files.set('/cache/pdf',JSON.parse(r.files.get('/pending')).text);r.files.delete('/pending');};
+ const act=(action,confirm=()=>true)=>r.args.api.manageOCR(r.args,a.key,action,confirm);
+ return {r,act,a,f};
+}
+test('approved OCR is restored after cache loss with exact source checks, no attachment or note writes',async()=>{
+ const {r,act}=await ocrFixture(),text=r.files.get('/cache/pdf');
+ assert.equal(await act('save',()=>false),false);assert(await act('save'));
+ r.files.delete('/cache/pdf');await r.args.api.startAutomation();await r.tick();
+ assert.equal(r.files.get('/cache/pdf'),text);assert.equal(r.requests+r.saves,0);
+ assert.equal(await act('restore'),false);
+});
+test('OCR refuses stale PDFs, pending sync, unrelated library, supplement, corrupt backup and existing text',async()=>{
+ const {r,act,a}=await ocrFixture();await act('save');
+ r.files.set('/cache/pdf','new text');assert.equal(await act('restore'),false);
+ r.files.delete('/cache/pdf');r.files.set('/attachment/paper.pdf','changed');await assert.rejects(act('restore'),/更换/);
+ r.files.set('/attachment/paper.pdf','pdf');r.files.set('/pending','remote');await assert.rejects(act('restore'),/同步/);
+ r.files.delete('/pending');a.libraryID=2;await assert.rejects(act('restore'));a.libraryID=1;
+ a.attachmentFilename='supplementary.pdf';await assert.rejects(act('restore'));delete a.attachmentFilename;
+ const k=[...r.files.keys()].find(k=>k.includes('/ocr-index/'));r.files.set(k,'{}');await assert.rejects(act('restore'));
+ assert(!r.files.has('/cache/pdf'));assert.equal(r.saves,0);
+});
+test('failed tasks require proof of deletion; explicit restore stays visible until the record changes',async()=>{
+ const entries=[1,2,3,4,5].map(id=>({itemID:id,itemKey:'KEY0000'+id,libraryID:1,state:'failed',createdAt:1,updatedAt:1}));
+ const ft={records:()=>entries,permitted:()=>false};
+ const r=runtime({module:ft,sync:async()=>{}}),Z=r.Zotero;
+ Z.Sync={Runner:{syncInProgress:true}};
+ const getKey=async(lib,key)=>key==='KEY00001'?{key,id:1,libraryID:1,isRegularItem:()=>true,deleted:true}:
+   key==='KEY00002'?{key,id:2,libraryID:1,isRegularItem:()=>true,deleted:false}:
+   key==='KEY00005'?{key,id:5,libraryID:2,isRegularItem:()=>true,deleted:true}:null;
+ Z.Items.getByLibraryAndKeyAsync=getKey;
+ Z.DB.valueQueryAsync=async(sql,args)=>args[1]==='KEY00004'?1:false;
+ await r.start();await r.configure();const api=r.args.api;
+ await r.tick();assert(!(await api.dashboard()).rows.some(t=>t.archived));
+ Z.Sync.Runner.syncInProgress=false;await r.tick();
+ const d=await api.dashboard();assert.deepEqual(plain(d.rows.filter(t=>t.archived).map(t=>t.key)),['KEY00001','KEY00004']);
+ assert.equal(await api.operate(d,'restore',[d.rows[0].token]),1);
+ runtime.lastObserver.notify('trash','item',[]);await r.tick();
+ assert(!(await api.dashboard()).rows[0].archived);
+ entries[0].updatedAt=2;runtime.lastObserver.notify('trash','item',[]);await r.tick();
+ assert((await api.dashboard()).rows[0].archived);assert(entries.every(e=>e.state==='failed'));
+});
+test('deleted AI failures are archived, without changing status or touching cancelled and active tasks',async()=>{
+ const r=runtime();await r.start();await r.configure();const api=r.args.api;
+ r.context.fetch=async()=>({ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content:'no tags'}}]})});
+ await api.action(r.args,false,'fill',1);await r.tick();const record=(await api.queue()).tasks[0];
+ assert.equal(record.status,'failed');r.parent.deleted=true;
+ r.Zotero.Items.getByLibraryAndKeyAsync=async()=>r.parent;
+ runtime.lastObserver.notify('trash','item',[]);await r.tick();
+ const archived=(await api.queue()).tasks[0];assert(archived.archived);assert.equal(archived.status,'failed');assert.equal(r.saves,0);
+ await api.archive([record.id],false);runtime.lastObserver.notify('trash','item',[]);await r.tick();
+ assert.equal((await api.queue()).tasks[0].archived,false);
+});
+test('new source content during local patch stops the commit, preserving generation zero',async()=>{
+ const {r,api,sent}=await localHistoryPatch(),original=r.context.fetch;
+ r.context.fetch=async(...args)=>{const response=await original(...args);if(sent.length===2)r.files.set('/cache/pdf',r.files.get('/cache/pdf')+' updated');return response;};
+ await r.tick();await r.tick();const t=(await api.queue()).tasks.at(-1);
+ assert.equal(sent.length,2);assert.equal(t.status,'failed');assert.equal(JSON.parse(r.files.get('/profile/literature-flow-v1/state.json')).tasks.at(-1).generation,0);assert.equal(r.commits,1);
+ assert(![...r.files.keys()].some(k=>k.endsWith(t.id+'-1.json')));
+});
+test('external models never initiate an automatic partial request',async()=>{
+ const {r,api,sent}=await localHistoryPatch();
+ await api.configure({role:'executor',baseURL:'https://example.org/v1',model:'Qwen3.8-27B-FP8'});await api.resume();
+ await r.tick();await r.tick();assert.equal(sent.length,1);assert.equal(api.historyStatus().held,1);
+});
+test('verified OCR registration survives restart and sync blocks restoration',async()=>{
+ const {r,act}=await ocrFixture();await act('save');await r.args.api.startAutomation();
+ const sim=runtime();sim.files.clear();for(const [k,v] of r.files)sim.files.set(k,v);
+ sim.files.delete('/cache/pdf');sim.Zotero.Sync={Runner:{syncInProgress:true}};
+ const pdf=sim.items.get(2);Object.assign(pdf,{libraryID:1,isImportedAttachment:()=>true});
+ sim.Zotero.Items.getByLibraryAndKeyAsync=async()=>pdf;
+ const f=sim.Zotero.Fulltext;f.getItemVersion=async()=>false;f.getPages=async()=>({indexedPages:2,total:2});f.getSyncedContentCacheFile=()=>({path:'/pending'});
+ f.setItemContent=async(lib,key,data)=>{sim.files.set('/cache/pdf',data.content);};
+ await sim.start();await sim.tick();assert(!sim.files.has('/cache/pdf'));
+ sim.Zotero.Sync.Runner.syncInProgress=false;await sim.tick();
+ assert.equal(sim.files.get('/cache/pdf'),r.files.get('/cache/pdf'));
 });

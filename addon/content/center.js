@@ -19,6 +19,49 @@ var LFCenter = function({pendingSeries=t=>t.provenance?.unmatchedSeries,Zotero,I
   function pdfToken(identity,e){
     return hash(JSON.stringify([identity,e.itemKey,e.state,e.createdAt,e.updatedAt]));
   }
+  const pdfArchived=e=>e.libraryID===library()&&engine.state.pdfArchives?.[e.itemKey]===pdfToken(owner(),e);
+  // Missing in the item cache is not proof of deletion. Require the same
+  // trashed parent or a same-library item tombstone after permanent deletion.
+  async function archiveDeleted(){
+    const identity=owner(),lib=library(),s=engine.state;
+    const safe=()=>current()&&!busy&&!engine.busy&&!s.paused&&identity===owner()&&
+      lib===library()&&!Zotero.Sync?.Runner?.syncInProgress;
+    if(!safe())return 0;
+    return engine.serial(async()=>{
+      const entries=ft()?.records?.()||[],eligible=[];
+      for(const t of s.tasks)if(t.scope===identity&&t.status==='failed'&&!t.archived&&t.keepVisibleGeneration!==t.generation)
+        eligible.push({id:t.itemID,key:t.parent,t,token:taskToken(identity,t)});
+      for(const e of entries)if(e.libraryID===lib&&e.state==='failed'&&!pdfArchived(e)&&s.pdfKeepVisible?.[e.itemKey]!==pdfToken(identity,e))
+        eligible.push({id:e.itemID,key:e.itemKey,token:pdfToken(identity,e)});
+      let count=0;
+      for(const {id,key,t,token} of eligible){
+        if(!safe())break;
+        try{
+          const item=await Zotero.Items.getByLibraryAndKeyAsync(lib,key);
+          if(item){
+            if(!item.deleted||item.libraryID!==lib||item.id!==id||item.key!==key||!item.isRegularItem())continue;
+          }else{
+            const deleted=await Zotero.DB.valueQueryAsync(
+              "SELECT 1 FROM syncDeleteLog d JOIN syncObjectTypes o USING(syncObjectTypeID) WHERE o.name='item' AND d.libraryID=? AND d.key=? AND NOT EXISTS (SELECT 1 FROM items WHERE libraryID=? AND key=?)",
+              [lib,key,lib,key]);
+            if(deleted!==1||await Zotero.Items.getAsync(id))continue;
+          }
+          if(!safe())break;
+          if(t){
+            if(t.archived||taskToken(identity,t)!==token||t.keepVisibleGeneration===t.generation)continue;
+            t.archived=true;
+          }else{
+            const latest=ft()?.records?.().find(e=>e.libraryID===lib&&e.itemKey===key&&e.itemID===id);
+            if(!latest||pdfToken(identity,latest)!==token||s.pdfKeepVisible?.[key]===token||pdfArchived(latest))continue;
+            (s.pdfArchives||={})[key]=token;
+          }
+          count++;
+        }catch{ /* An inaccessible library or uncertain deletion stays visible. */ }
+      }
+      if(count)await engine.save();
+      return count;
+    });
+  }
   let mode='',clock,closed=false,busy=false,running=false;
   function syncTime(){try{return +Zotero.Sync?.Data?.Local?.getLastSyncTime?.()||0;}catch{return 0;}}
   function collect(){
@@ -93,7 +136,10 @@ var LFCenter = function({pendingSeries=t=>t.provenance?.unmatchedSeries,Zotero,I
       let count=0;
       if(archiving){
         for(const t of pdf)if(finished(t.state)){
-          if(action==='restore')delete s.pdfArchives[t.key];
+          if(action==='restore'){
+            (s.pdfKeepVisible||={})[t.key]=s.pdfArchives[t.key];
+            delete s.pdfArchives[t.key];
+          }
           else (s.pdfArchives||={})[t.key]=t.token;
           count++;
         }
@@ -215,6 +261,7 @@ var LFCenter = function({pendingSeries=t=>t.provenance?.unmatchedSeries,Zotero,I
     }finally{clearTimeout(timeout);}
   }
   return {
+    archiveDeleted,pdfArchived,
     pairedReader:()=>mode==='read',
     publishing:()=>mode==='publish',
     async start(peer){

@@ -729,8 +729,37 @@ var LFCore = (() => {
     throw new Error('output-tags-json');
   }
   function finalStageInstruction(stage, pack) {
+    if(stage==='L2')return '严格使用以下 Markdown 二级标题，每项以 ## 开头，不得用研究对象代替标题。每节需有正文，缺乏证据时按原模板说明，禁止推测：'+pack.stages.L2.sections.join('；')+'。';
     if(stage!=='L3')return '';
-    return '当前是 L3 深度阅读任务。前面的 Round 1–4 仅供内部分析，不能作为最终回复。只输出 Final Summary 的 Deep Reading Note 和末尾 Zotero JSON 标签。最终结果必须包含以下全部章节并逐项提供正文：'+pack.stages.L3.sections.join('；')+'。不要输出 L1、L2 或任何单轮分析。';
+    return '当前是 L3 深度阅读任务。前面的 Round 1–4 仅供内部分析，不能作为最终回复。只输出 Final Summary 的 Deep Reading Note 和末尾 Zotero JSON 标签。最终结果必须使用以下 Markdown 二级标题（每项以 ## 开头）并逐项提供正文：'+pack.stages.L3.sections.join('；')+'。不要输出 L1、L2 或任何单轮分析。';
+  }
+  // Promote literal whole-line contract titles only. Never infer a title
+  // from prose or accept a different, duplicated or incomplete outline.
+  function normalizeOutline(text,stage,pack){
+    if(!['L2','L3'].includes(stage))return text;
+    const parts=text.split('ZOTERO_TAGS_JSON_START');
+    if(parts.length!==2||!/^[\s\S]*ZOTERO_TAGS_JSON_END\s*$/.test(parts[1]))return text;
+    const body=parts[0],sections=pack.stages[stage].sections;
+    if(/^ {0,3}`{3}|^ {0,3}~~~|^ *(?:#+ +)?(?:L1|Round +1)\s*[/：:—-]/im.test(body)||checkSections(body,sections))return text;
+    const lines=body.split(/\r?\n/),keys=sections.map(s=>s.toLowerCase());
+    let found=0;
+    for(let i=0;i<lines.length;i++){
+      const line=lines[i];
+      if(!/^ {0,3}\S/.test(line))continue;
+      const markdown=/^ {0,3}#{1,6}[ \t]+/.test(line);
+      const name=line.trim().replace(/^#{1,6}[ \t]+/,'').replace(/^\*\*(.+)\*\*$/,'$1');
+      // Plain field labels such as "Evidence level:" can occur inside a card.
+      if(!markdown&&/[:：]$/.test(name))continue;
+      const m=name.match(/^(?:(\d+)[.)、：:]\s*)?(.+?)[:：]?$/);
+      if(!m)continue;
+      const k=keys.indexOf(m[2].toLowerCase());
+      if(k<0)continue;
+      if(k!==found||m[1]&&Number(m[1])!==k+1)return text;
+      lines[i]='## '+name;
+      found++;
+    }
+    if(found!==sections.length||!checkSections(lines.join('\n'),sections))return text;
+    return lines.join('\n')+'ZOTERO_TAGS_JSON_START'+parts[1];
   }
   function validate(response, stage, pack) {
     if (response.finish !== 'stop') throw new Error('output-incomplete: finish_reason must be stop');
@@ -739,6 +768,9 @@ var LFCore = (() => {
     // A specific first-round heading identifies the observed wrong-stage response.
     // Require the L3 contract to be incomplete so valid notes mentioning Round 1 remain valid.
     if(stage==='L3' && /^\s*(?:#{1,6}\s*)?(?:L1|Round\s*1)\s*[/：:—-]\s*Scientific Question\s*&\s*Study Architecture\b/i.test(text) && !checkSections(text,pack.stages.L3.sections))throw new Error('output-wrong-stage');
+    const original=text;
+    text=normalizeOutline(text,stage,pack);
+    const normalizedHeadings=text!==original;
     const blocks = [...text.matchAll(/ZOTERO_TAGS_JSON_START\s*([\s\S]*?)\s*ZOTERO_TAGS_JSON_END/g)],markerCount=(text.match(/ZOTERO_TAGS_JSON_(START|END)/g)||[]).length;
     let parsed;
     if(blocks.length===1 && markerCount===2)parsed=parseTagJSON(blocks[0][1]);
@@ -747,10 +779,10 @@ var LFCore = (() => {
     if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object' || Object.values(parsed).some(v => !Array.isArray(v) || v.some(t => typeof t !== 'string'))) throw new Error('output-tags-schema');
     if(blocks.length)text=text.replace(blocks[0][0],'');
     text = text.replace(/```(?:json)?\s*```/g,'').trim();
-    if (!/[\p{L}\p{N}]/u.test(text) || !checkSections(text, pack.stages[stage].sections)) throw new Error('output-missing-sections');
     const tags = [];
     const evidence = [...new Set(Object.values(parsed).flat().filter(t => pack.evidenceValues.some(v => t === 'Evidence:' + v)))];
     if (evidence.length > 1) throw new Error('output-conflicting-evidence');
+    if (!/[\p{L}\p{N}]/u.test(text) || !checkSections(text, pack.stages[stage].sections)) throw new Error('output-missing-sections');
     tags.push(...evidence);
     if (stage === 'L1') {
       const value = text.match(/^\s*DATA_AVAILABILITY\s*[:：]\s*(\w+)\s*$/m)?.[1];
@@ -758,7 +790,7 @@ var LFCore = (() => {
       if (!/[\p{L}\p{N}]/u.test(text.replace(/^\s*DATA_(AVAILABILITY|ACCESSION).*$/gm,''))) throw new Error('output-empty-summary');
       tags.push('Data:' + value);
     }
-    return {text, tags};
+    return {text, tags,...(normalizedHeadings?{normalizedHeadings:true}:{})};
   }
   function records(note) {
     if (!(note.tags || []).includes('LF:Note') || (note.tags || []).includes('LF:Archive')) return [];
@@ -908,6 +940,28 @@ var LFCore = (() => {
   }
   // Manual decisions are event driven. A clock tick or a restart is not consent.
   const decision=reason=>/^(?:waiting-(?:reading-only|reading-review|main-pdf-selection|fulltext-too-long)|review-(?!pdf-repair-))/.test(reason||'');
+  function emptySlots(text,sections,gaps){
+    const names=sections.map(sectionName),lines=text.split('\n');
+    for(const gap of gaps){
+      const n=sections.indexOf(gap);
+      const candidates=lines.flatMap((line,i)=>{
+        const match=line.match(/^##[ \t]+(.+)$/);
+        if(!match)return [];
+        const name=sectionName(match[1]),num=match[1].match(/^(\d+)[.)、：:]/);
+        return name===names[n]||num&&Number(num[1])===n+1&&!names.includes(name)?[i]:[];
+      });
+      if(candidates.length!==1)continue;
+      const i=candidates[0];
+      let j=i+1;while(j<lines.length&&!lines[j].trim())j++;
+      const next=lines[j]?.match(/^##[ \t]+(.+)$/);
+      if(n===names.length-1?j===lines.length||lines[j]==='ZOTERO_TAGS_JSON_START':
+          next&&sectionName(next[1])===names[n+1]){
+        const prev=lines.slice(0,i).filter(l=>/^##[ \t]+/.test(l)).at(-1);
+        if(n===0?!prev:prev&&sectionName(prev.slice(2))===names[n-1])lines[i]='';
+      }
+    }
+    return lines.join('\n');
+  }
   function patchable(response,stage,pack){
     if(!['L2','L3'].includes(stage)||response?.finish!=='stop')return [];
     const text=cleanResponseText(response);
@@ -915,10 +969,17 @@ var LFCore = (() => {
     const body=text.split('ZOTERO_TAGS_JSON_START')[0];
     const gaps=missingSections(body,section);
     if(!gaps.length||gaps.length>3||gaps.length>=section.length/2)return [];
-    // Require a valid tag block and a unique, ordered outline. Only absent
-    // headings can be inserted, never replace an existing paragraph.
-    try{validate(response,stage,pack);}catch(e){if(e.message!=='output-missing-sections')return [];}
-    const headings=[...body.matchAll(/^#{1,6}\s+(.+)$/gm)].map(m=>sectionName(m[1]));
+    // Require intact tags and an ordered outline before any extra inference.
+    if(!/ZOTERO_TAGS_JSON_END\s*$/.test(text))return [];
+    // Strip only an empty, unambiguous section slot. Never delete prose.
+    try{validate(response,stage,pack);return [];}catch(e){if(e.message!=='output-missing-sections')return [];}
+    if(/^ {0,3}`{3}|^ {0,3}~~~|<\/?(?:think|analysis|reasoning)\b/im.test(body))return [];
+    const clean=emptySlots(body,section,gaps);
+    const missingNames=new Set(gaps.map(sectionName));
+    if(clean.split('\n').some(line=>missingNames.has(sectionName(line))))return [];
+    if([...clean.matchAll(/^##[ \t]+(\d+)[.)、：:]\s*(.+)$/gm)].some(m=>
+      gaps.includes(section[Number(m[1])-1])&&!section.map(sectionName).includes(sectionName(m[2]))))return [];
+    const headings=[...clean.matchAll(/^#{1,6}[ \t]+(.+)$/gm)].map(m=>sectionName(m[1]));
     const names=section.map(sectionName);
     const sequence=headings.filter(h=>names.includes(h));
     if(sequence.join('|')!==names.filter(n=>!gaps.some(g=>sectionName(g)===n)).join('|'))return [];
@@ -928,7 +989,7 @@ var LFCore = (() => {
     const gaps=patchable(response,stage,pack);
     const lines=cleanResponseText(fragment).split(/\r?\n/),parts=new Map();
     let key;
-    if(!gaps.length||fragment.finish!=='stop'||/ZOTERO_TAGS_JSON|LF_RECORD|<\/?(?:think|analysis|reasoning)|```/i.test(lines.join('\n')))throw Error('output-invalid-patch');
+    if(!gaps.length||fragment.finish!=='stop'||/<\/?(?:think|analysis|reasoning)\b/i.test(fragment.text)||/ZOTERO_TAGS_JSON|LF_RECORD|<\/?(?:think|analysis|reasoning)|```/i.test(lines.join('\n')))throw Error('output-invalid-patch');
     for(const line of lines){
       const heading=line.match(/^## (.+)$/);
       if(heading){
@@ -938,8 +999,8 @@ var LFCore = (() => {
       }else if(/^\s*#/.test(line)||!key)throw Error('output-invalid-patch');
       else parts.get(key).push(line);
     }
-    let text=cleanResponseText(response);
     const names=pack.stages[stage].sections;
+    let text=emptySlots(cleanResponseText(response),names,gaps);
     for(const name of gaps){
       const body=parts.get(name)?.join('\n').trim();
       if(!body||!/[\p{L}\p{N}]/u.test(body))throw Error('output-invalid-patch');
@@ -1247,7 +1308,9 @@ var LFCore = (() => {
         for(const t of this.state.tasks){
           if(!selected.has(t.id)||!['completed','cancelled','failed'].includes(t.status)||!!t.archived===archived)continue;
           if(expected&&!expected.some(r=>r.id===t.id&&r.generation===t.generation&&r.state===t.status&&r.reason===t.reason&&r.archived===!!t.archived))continue;
-          t.archived=archived;count++;
+          t.archived=archived;
+          if(!archived)t.keepVisibleGeneration=t.generation;
+          count++;
         }
         if(count)await this.save();
         return count;
@@ -1309,7 +1372,7 @@ var LFCore = (() => {
     async step() {
       if (this.busy || !this.canRun()) return false;
       this.busy=true;
-      let t, generation,emptyReply=false;
+      let t, generation,emptyReply=false,fresh=false;
       try {
         const parked=new Set(this.state.tasks.filter(t=>t.status==='waiting'&&decision(t.reason))
           .map(t=>t.scope+'/'+t.parent+'/'+t.stage));
@@ -1320,7 +1383,7 @@ var LFCore = (() => {
         // keep the head of a large waiting queue from ever reaching later work.
         t=candidates.find(t=>t.cachedOnly&&t.status==='queued') || candidates.reduce((old,current)=>!old || (current.lastCheckedAt||0)<(old.lastCheckedAt||0)?current:old,null);
         if(!t)return false;
-        this.lastSteppedTask=t;delete t.holdForPDF;delete t.pdfRetryAt;
+        this.freshFailure=null;this.lastSteppedTask=t;delete t.holdForPDF;delete t.pdfRetryAt;
         t.lastCheckedAt=this.p.now();
         generation=t.generation;
         let item=await this.p.get(t.itemID);
@@ -1374,7 +1437,7 @@ var LFCore = (() => {
           // Persist before validation. A startup recovery also discovers this deterministic path.
           const path=await this.p.writeResponse(t.id,generation,envelope);
           if(!this.valid(t,await this.p.get(t.itemID),generation)) return true;
-          t.response=path;await this.save();
+          t.response=path;fresh=true;await this.save();
         }
         if(envelope.task&&envelope.task!==t.id||envelope.stage&&envelope.stage!==t.stage||!Array.isArray(envelope.dependencies)||envelope.dependencies.length!==dependencies.length)throw Error('review-response-generation');
         if(envelope.generation!==generation || envelope.contract!==this.pack.id) throw new Error('review-response-generation');
@@ -1396,7 +1459,7 @@ var LFCore = (() => {
           t.provenance={possibleCitations:citations.length?citations:undefined,changedUnits:units.length?units:undefined,unmatchedSeries:unmatched.length?unmatched:undefined,effort:envelope.effort,model:String(envelope.model||envelope.response?.model||'').slice(0,150),
             prompt:envelope.contract,at:envelope.generatedAt||t.calls?.find(c=>c.generation===generation)?.at,pdf:envelope.input.pdfKey,mode:envelope.input.mode,
             attachment:envelope.input.attachmentKey,selection:envelope.input.pdfSelection,characters:envelope.input.text?.length,
-            patch:!!envelope.patch};
+            patch:!!envelope.patch,normalizedHeadings:output.normalizedHeadings||undefined};
           t.noteKey=await this.p.commit(item,render(output.text,record,item.title),['AI:'+t.stage,...output.tags],()=>this.valid(t,item,generation));
           t.status='completed';t.reason='';
           for(const next of this.state.tasks)if(next.scope===t.scope&&next.parent===t.parent&&
@@ -1448,7 +1511,9 @@ var LFCore = (() => {
         if(/^review-pdf-repair-/.test(t.reason))t.nextAt=this.p.now()+15*60*1000;
         if(/^waiting-pdf-repair-(network|incomplete|delivery|quota|login)$/.test(t.reason)&&Number.isSafeInteger(e.pdfRetryAt))
           t.nextAt=t.pdfRetryAt=e.pdfRetryAt;
-        await this.save();return true;
+        await this.save();
+        if(fresh&&t.generation===generation&&t.status==='failed'&&t.reason==='output-missing-sections')this.freshFailure=t;
+        return true;
       } finally {this.busy=false;}
     }
     async recover() {

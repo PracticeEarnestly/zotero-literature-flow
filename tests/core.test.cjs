@@ -476,7 +476,7 @@ test('supplement markers in file query arguments, names and first lines are cons
  assert(C.auxiliaryHead('Supplemental Figure 2. Data'));
  assert(!C.auxiliaryHead('Results are shown in Supplemental Figure 2.'));
 });
-test('limited patch accepts only absent sections and keeps prior prose and tags',()=>{
+test('limited patch accepts absent and empty sections and keeps prior prose and tags',()=>{
  const orig=output('L3'),head='## Main Findings\nEvidence from the paper.';
  const x={...orig,text:orig.text.replace(head,'')};
  assert.deepEqual(C.patchable(x,'L3',pack),['Main Findings']);
@@ -488,7 +488,9 @@ test('limited patch accepts only absent sections and keeps prior prose and tags'
   assert.throws(()=>C.fillSections(x,'L3',pack,{text,finish:'stop'}));
  }
  assert.deepEqual(C.patchable({...x,finish:'length'},'L3',pack),[]);
- assert.deepEqual(C.patchable({...orig,text:orig.text.replace(head,'## Main Findings')},'L3',pack),[]);
+ const empty={...orig,text:orig.text.replace(head,'## Main Findings')};
+ assert.deepEqual(C.patchable(empty,'L3',pack),['Main Findings']);
+ assert.equal(C.fillSections(empty,'L3',pack,{finish:'stop',text:'## Main Findings\nNew'}).text.match(/## Main Findings/g).length,1);
 });
 test('near-identical long stage output is detected across changed headings',()=>{
  const text=Array.from({length:130},(_,i)=>'Statement '+i+' about the original paper.').join(' ');
@@ -626,4 +628,37 @@ test('journal supplement issue and DOI joining are reading evidence only',()=>{
 test('distinguish a glued cohort label from a possible trailing citation',()=>{
  assert.deepEqual(C.seriesReview('cohortGSE39582, GSE11016960','GSE39582 and GSE110169 and GSE41038'),
   {missing:['GSE41038'],citations:['GSE110169']});
+});
+
+test('strict plain, numbered and mixed outlines are recovered without rewriting the response or tags',()=>{
+ for(const stage of ['L2','L3']){
+  const orig=output(stage),raw=orig.text.replace(/^## /gm,'');
+  for(const text of [raw,raw.replace('Evidence from the paper.','Evidence level:\nAssociation only.'),raw.replace('One-Sentence Conclusion','**1. One-Sentence Conclusion**'),orig.text.replace('## One-Sentence Conclusion','One-Sentence Conclusion')]){
+   const r={text,finish:'stop'},out=C.validate(r,stage,pack);
+   assert.equal(out.normalizedHeadings,true);assert.equal(r.text,text);
+   assert.equal(out.text.match(/^## /gm).length,pack.stages[stage].sections.length);
+   assert.deepEqual(out.tags,['Evidence:E2']);assert.deepEqual(C.patchable(r,stage,pack),[]);
+  }
+  for(const text of [raw.replace('One-Sentence Conclusion','Other'),raw.replace('One-Sentence Conclusion','One-Sentence Conclusion\nOne-Sentence Conclusion'),raw.replace('One-Sentence Conclusion','3. One-Sentence Conclusion'),raw.replace('Evidence from the paper.',''),'~~~\n'+raw,raw.replace('ZOTERO_TAGS_JSON_END','')]){
+   assert.throws(()=>C.validate({text,finish:'stop'},stage,pack));
+  }
+  assert.throws(()=>C.validate({text:raw,finish:'length'},stage,pack));
+ }
+});
+test('only an empty numbered slot with matching neighbors can be replaced',()=>{
+ const orig=output('L2'),bad='## 10. Unexpected study subject',r={...orig,text:orig.text.replace('## Mechanistic Chain\nEvidence from the paper.',bad)};
+ assert.deepEqual(C.patchable(r,'L2',pack),['Mechanistic Chain']);
+ const patched=C.fillSections(r,'L2',pack,{finish:'stop',text:'## Mechanistic Chain\nMechanistic chain not established.'});
+ assert(!patched.text.includes(bad));assert(r.text.includes(bad));assert.equal(patched.text.match(/Evidence from the paper\./g).length,14);
+ for(const text of [r.text.replace(bad,bad+'\nDo not remove this prose.'),r.text.replace('Evidence:E2','Evidence:E2","Evidence:E3'),r.text.replace(bad,'## Mechanistic Chain\n## Mechanistic Chain')])
+   assert.deepEqual(C.patchable({...r,text},'L2',pack),[]);
+});
+test('cache-only revalidation of a plain L3 uses no additional inference',async()=>{
+ const f=fixture(paper({notes:[note('L1','N1'),note('L2','N2')]}));
+ await f.e.plan(f.item,3);const t=f.e.state.tasks[0];
+ const r=output('L3');r.text=r.text.replace(/^## /gm,'');
+ t.response=await f.p.writeResponse(t.id,t.generation,{task:t.id,generation:t.generation,contract:pack.id,stage:'L3',response:r,input:await f.p.input(),dependencies:['lf-task:task-N1:0','lf-task:task-N2:0']});
+ t.status='failed';t.reason='output-missing-sections';
+ await f.e.taskAction([t.id],'revalidate');await f.e.step();
+ assert.equal(t.status,'completed',t.reason);assert.equal(t.provenance.normalizedHeadings,true);assert.equal(f.calls,0);
 });

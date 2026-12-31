@@ -210,6 +210,20 @@ async function testFlow(){
     expect(note.getNote()===original,'original GEO note restored');
     expect((await job()).provenance.unmatchedSeries[0]==='GSE41538','GEO warning restored');
     r.geoRoundTrip=true;
+    // Simulate a lost derived OCR cache only in this disposable profile.
+    const scan=new Zotero.Item('journalArticle');scan.setField('title','Local OCR persistence fixture');await scan.saveTx();
+    const pdf=await Zotero.Attachments.importFromFile({file:dir+'/fixture.pdf',parentItemID:scan.id});
+    const F=Zotero.Fulltext,content='Retention sentinelword with independent page text for local search.';
+    const selection={selection:[scan.id],collections:[]};
+    await F.setItemContent(scan.libraryID,pdf.key,{content,indexedPages:1,totalPages:1},0);
+    await F.indexSyncedContent(pdf.id);
+    expect(await api.manageOCR(selection,pdf.key,'save',info=>info.pages===1),'OCR backup');
+    await Zotero.DB.executeTransaction(()=>F.clearItemWords(pdf.id));
+    expect(!await IOUtils.exists(F.getItemCacheFile(pdf).path),'OCR fixture cache reset');
+    expect(await api.manageOCR(selection,pdf.key,'restore'),'OCR restore');
+    expect((await F.findItemsWithContent('sentinelword',scan.libraryID,[pdf.id])).includes(pdf.id),'OCR search');
+    expect(!await api.manageOCR(selection,pdf.key,'restore'),'OCR no overwrite');
+    r.ocrRoundTrip=true;
     panel.close();r.passed=true;
   }catch(e){r.error=String(e)+' '+String(e.stack).slice(0,450);}
   await IOUtils.writeUTF8(dir+'/check.json',JSON.stringify(r));
