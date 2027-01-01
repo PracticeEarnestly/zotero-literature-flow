@@ -662,3 +662,78 @@ test('cache-only revalidation of a plain L3 uses no additional inference',async(
  await f.e.taskAction([t.id],'revalidate');await f.e.step();
  assert.equal(t.status,'completed',t.reason);assert.equal(t.provenance.normalizedHeadings,true);assert.equal(f.calls,0);
 });
+test('review rejects paid abstracts, withdrawal and figure-only files, retains genuine article',()=>{
+ assert.equal(C.sourceRisk('Cover\nAbstract\nAccess through your institution'),'abstract');
+ assert.equal(C.sourceRisk('Abstract\nView full text\nMethods\nText\nReferences'),'');
+ assert.equal(C.sourceRisk('This article has been retracted.'),'withdrawn');
+ assert.equal(C.sourceRisk('Some article title\nSupplementary Figure S3. Results'),'auxiliary');
+ assert.equal(C.sourceRisk('Article\nAbstract\nResearch findings\nResults\nSupplemental Figure S3. Results\nMethods\nA long method.'),'');
+});
+test('reviewed source requires DOI, preserves versions and offers only supported glyph changes',()=>{
+ const title='Functional outcomes in CXCR6+ and CXCR6- T cells in skin',doi='10.1111/check',body='\n'+doi+'\n'+('Scientific evidence. '.repeat(200));
+ const x=title.replace('6-','62')+body+' CXCR62CD4+ T cells';
+ const v=C.reviewSource(x,title,doi);
+ assert.equal(v.glyph.count,2);assert(v.text.includes('CXCR6−CD4+'));assert(!C.reviewSource(x,title,'10.1111/wrong'));
+ assert(!C.reviewSource(x+' CXCR623',title,doi));assert(!C.reviewSource('Supplementary information\n'+x,title,doi));
+ const formal='A report based on single-nucleus RNA sequencing in skin tissue';
+ assert.equal(C.reviewSource(formal.replace('single-nucleus RNA sequencing','snRNA-seq')+body,formal,doi).kind,'缩写匹配');
+ assert.equal(C.reviewSource('Author manuscript\n'+formal+body,formal,doi).kind,'作者稿');
+ assert.equal(C.reviewSource(formal+' '.repeat(2800)+'HHS Public Access\nAuthor manuscript\n'+body,formal,doi).kind,'作者稿');
+});
+test('mixed article only splits a repeated paper title after genuine sections',()=>{
+ const title='Functional responses including several independent study arms',doi='10.1111/check';
+ const front=title+'\n'+doi+'\nINTRODUCTION\nSome background\nRESULTS\n'+('Result. '.repeat(1600));
+ const back='\nJournal, Volume 23\nSupplemental information\n';
+ assert.equal(C.mixedArticle(front+back+title,title,doi).text,front.trim());
+ assert(!C.mixedArticle(front+back+'unrelated title',title,doi));assert(!C.mixedArticle(front+back+title,title,'10.1111/wrong'));
+});
+test('citation geometry requires a smaller adjacent raised item',()=>{
+ const items=[{str:'From GSE110169',width:80,height:12,transform:[12,0,0,12,20,10]},{str:'60',height:8,transform:[8,0,0,8,101,14]}];
+ assert(C.raisedCitation(items,'GSE110169'));items[1].transform[5]=10;assert(!C.raisedCitation(items,'GSE110169'));
+ items[1].transform[5]=15;items[1].height=12;assert(!C.raisedCitation(items,'GSE110169'));
+});
+test('Butler first round is a clue only, not a finished L3',()=>{
+ const n={key:'OLD',tags:['AI-Generated'],html:'ROUND 1: Scientific Question &amp; Study Architecture\nCentral Scientific Question\nStudy Architecture\n8. Round 1 Summary\n'+'Summary from an early research note. '.repeat(5)};
+ const l={L1:{state:'complete'},L2:{state:'complete',note:n},L3:{state:'review'}},i=paper({tags:['AI:L3'],notes:[n]});
+ assert.equal(C.legacyGap(i,l).stage,'L3');n.html+='\nRound 2';assert(!C.legacyGap(i,l));
+});
+test('appendix boundaries require independent page count, title and supplement content',()=>{
+ const title='Distinctive clinical responses across multiple independent cohorts',doi='10.1234/report';
+ const a=title+'\n'+doi+'\nINTRODUCTION\n'+'data '.repeat(1150);
+ const b='RESULTS\n'+'evidence '.repeat(780)+'\nSUPPLEMENTAL INFORMATION\nSupplemental information can be found online at '+doi;
+ const tail='Supplementary Materials for\n'+title+'\nFigure S1: additional details';
+ for(const sep of ['\n\n\n ','\n\n\n\f','\f']){
+  const text=[a,b,tail].join(sep),m=C.mixedArticle(text,title,doi,3);
+  assert.equal(m.first,3);assert.equal(m.verified,true);assert(m.text.endsWith(doi));assert(!m.text.includes('Figure S1'));
+  assert(!C.mixedArticle(text,title,doi,4)?.verified);
+  assert(!C.mixedArticle(text.replace(tail,'Supplementary Materials for\nOther paper\nFigure S1: additional details'),title,doi,3)?.verified);
+  assert(!C.mixedArticle(text.replace('Figure S1','10.1234/conflict Figure S1'),title,doi,3)?.verified);
+  assert(!C.mixedArticle(text,title,'10.1234/other',3));
+  assert(!C.mixedArticle([a,b].join(sep),title,doi,2));
+ }
+});
+test('history evidence never normalizes a changed number, sign, DOI or differing page count',()=>{
+ const title='Comparison of two distinct clinical outcome assessments',doi='10.1111/abc';
+ const tag='The New England Journal of Medicine Downloaded from nejm.org at LAB A on March 1, 2019. For personal use only. No other uses without permission. Copyright © 2019 Massachusetts Medical Society. All rights reserved.';
+ const text=title+'\n'+doi+'\n'+tag+'\fMethods\nDose −5 mg and 6 cases. †';
+ const source={text,complete:true,mode:'PDF_TEXT',coverage:{total:2,indexedPages:2}};
+ const trace=(x,d=doi,n=2)=>C.traceSource(source,x,title,d,n);
+ assert.equal(trace(text).kind,'exact');
+ assert.equal(trace(text.replace('LAB A','LAB B')).kind,'footer');
+ assert.deepEqual(trace(text.replace('†','‡')).markers,[2]);
+ for(const t of ['+5','−6','5'])assert.deepEqual(trace(text.replace('−5',t)).diff,[2]);
+ assert(!trace(text,doi,3));assert(!trace(text,'10.1111/other'));assert(!trace('Supplementary Information\n'+text));
+ assert(!C.traceSource({...source,complete:false},text,title,doi,2));
+});
+test('a probable appendix without native page agreement or DOI is held, even when the title repeats',()=>{
+ const title='Distinctive clinical responses across multiple independent cohorts',doi='10.1234/report';
+ const front=title+'\n'+doi+'\nIntroduction\nMethods\nResults\n'+'evidence '.repeat(1500);
+ const text=front+'\fSupporting Information\n'+title+'\nTable S1. details';
+ for(const m of [C.mixedArticle(text,title,doi,4),C.mixedArticle(text.replace(doi,''),title,'',2)]){
+  assert.equal(m.verified,false);assert.equal(m.text,null);
+ }
+ const saved={mode:'PDF_TEXT',pdfKey:'SOURCE01',pdfSelection:'article-main',hash:'same',text:front,originalHash:'A',appendixPage:2};
+ assert(!C.comparableInput(saved,{...saved,originalHash:'B'}));
+ assert(!C.comparableInput(saved,{...saved,appendixPage:3}));
+ assert(C.comparableInput(saved,{...saved}));
+});

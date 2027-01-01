@@ -1,8 +1,10 @@
 # Literature Flow for Zotero
 
-[全库巡检与任务恢复](docs/WORKFLOW_0270.md) · [从旧版迁移](docs/MIGRATION.md) · [双机配置与提醒](docs/WORKFLOW_0120.md) · [重复 PDF 和批注](docs/PDF_SELECTION_AND_DUPLICATES.md)
+[主文识别与缓存重建](docs/WORKFLOW_0330.md) · [全库巡检与任务恢复](docs/WORKFLOW_0270.md) · [从旧版迁移](docs/MIGRATION.md) · [双机配置与提醒](docs/WORKFLOW_0120.md) · [重复 PDF 和批注](docs/PDF_SELECTION_AND_DUPLICATES.md)
 
-**0.30.0 正式版**　[下载安装包](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.30.0/zotero-literature-flow-0.30.0.xpi) · [SHA-256](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.30.0/zotero-literature-flow-0.30.0.xpi.sha256) · [发布说明](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/tag/v0.30.0)
+**0.33.1 正式版**　[下载安装包](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.33.1/zotero-literature-flow-0.33.1.xpi) · [SHA-256](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/download/v0.33.1/zotero-literature-flow-0.33.1.xpi.sha256) · [发布说明](https://github.com/PracticeEarnestly/zotero-literature-flow/releases/tag/v0.33.1)
+
+**0.33.1 新增[主文与附录识别、历史来源追溯和 MinerU 缓存重建](docs/WORKFLOW_0330.md)。** 新任务可在核实附录边界后只读正文。全库巡检可对照旧笔记的原始输入，支持[逐级复核和独立补读](docs/WORKFLOW_0321.md)。执行端可选择本机解析目录并开启自动重建，优先检查已知空缓存。新 ZIP 单独保存，原附件和批注保留。
 
 **0.30.0 支持[任务恢复与索引保护](docs/WORKFLOW_0300.md)。** 插件可在本地修复 L2、L3 输出的标题格式。开启自动处理后，受支持的本机 Qwen 可为缺失的 1–3 节追加一次请求。执行端可备份已核对的 OCR 索引，在文字丢失时恢复，并自动归档已确认删除条目的失败记录。
 

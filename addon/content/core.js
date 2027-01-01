@@ -39,6 +39,12 @@ var LFCore = (() => {
   function sourceRisk(text){
     const raw=String(text||''),head=raw.slice(0,2400).replace(/^\s*#{1,6}\s+/gm,'');
     if(/\b(?:the authors have withdrawn this (?:manuscript|preprint)|this (?:preprint|manuscript) has been withdrawn|withdrawal notice|notice of withdrawal)\b/i.test(head))return 'withdrawn';
+    if(/^(?:\s*(?:withdrawn|retracted)\s*[:–—-]|\s*(?:withdrawal|retraction) (?:of|note to|notice for)\b)/i.test(head)||
+       /\bthis (?:article|paper|preprint) (?:has been|is) (?:retracted|withdrawn)\b/i.test(head))return 'withdrawn';
+    const body=/^\s*(?:\d+[.)]?\s*)?(?:materials and methods|methods|discussion|references|experimental procedures)\s*$/im.test(raw);
+    if(raw.length<20000&&!body&&/\babstract\b/i.test(head)&&/(?:purchase (?:this )?article|access through your institution|sign in to access|rent this article|preview of subscription content|view full text)\b/i.test(raw))return 'abstract';
+    if(!body&&raw.length<30000&&(/(?:^|\n)\s*(?:suppl(?:ementary|emental)?\.? (?:figure|table|fig\.?)\s*S?\d+\b|(?:fig(?:ure)?\.?|table)\s+S\d+[.:])/im.test(head.slice(0,900))||
+       /^\s*S1\b/.test(head)&&/\b(?:figure|table)\s+S\d+/i.test(head)))return 'auxiliary';
     if(raw.length<20000&&/https?:\/\/[^\s]+\/(?:abstract|abs)\/?(?:[?#\s)]|$)/i.test(raw)&&
        !/(?:^|\n)\s*(?:\d+\.?\s*)?(?:materials and methods|methods|discussion|references)\s*(?:\n|$)/im.test(raw))return 'abstract';
     if(auxiliaryHead(head)||/\bICMJE disclosure form\b|\belectronic supplementary material\s*\(ESI\)|(?:^|\n)\s*(?:supplementary materials and methods|supplemental material|supplementary appendix)\s*\r?\n|\bSupp\.?\s*\d+\.?\s+Supplemental (?:Figure|Table)\s*\d+/i.test(head.slice(0,1100)))return 'auxiliary';
@@ -59,12 +65,155 @@ var LFCore = (() => {
     const font=!!(exactDOI&&!ev.exact&&/[A-Z0-9][+−–-](?:\s|$)/.test(normalized));
     return {...ev,exactDOI,font,risk:sourceRisk(text),notice:head!==probe};
   }
+  // Only a user-reviewed reading copy can use these relaxed title variants.
+  // Do not feed them to automatic selection, deduplication or annotation transfer.
+  function reviewSource(text,title,doi){
+    if(!text||text.length<3000||sourceRisk(text))return null;
+    const clean=String(doi||'').trim().toLowerCase().replace(/^https?:\/\/(?:dx\.)?doi\.org\//,'');
+    if(!/^10\.\d{4,9}\/\S+$/.test(clean))return null;
+    const front=text.slice(0,14000).split(/\n\s*(?:references|bibliography|literature cited)\s*\n/i)[0];
+    const ids=(front.replace(/(10\.\d{4,9}\/)[ \t]+/g,'$1').match(/\b10\.\d{4,9}\/[-._;()/:a-z0-9]+/ig)||[]).map(v=>v.toLowerCase().replace(/[.,;]+$/,''));
+    if(ids[0]!==clean)return null;
+    const v=readingIdentity(text,title,clean);
+    if(v.other&&!v.identity&&!v.exactDOI||v.excluded&&!v.exact)return null;
+    const compact=x=>x.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+    const name=visible(title),head=text.slice(0,4500);
+    if(compact(name).length<25)return null;
+    const expand=x=>x.replace(/\bsnRNA[- ]?seq\b/gi,'single nucleus RNA sequencing').replace(/\bscRNA[- ]?seq\b/gi,'single cell RNA sequencing');
+    const alias=!v.exact&&compact(expand(head).replace(/\n\s*\d{1,3}\s+/g,' ')).includes(compact(expand(name)));
+    const kind=v.draft||/acceptedarticle/i.test(head)?'作者稿':alias?'缩写匹配':'主文';
+    if(alias&&!v.exactDOI)return null;
+    if(v.exact||alias){
+      if(v.excluded&&!/\b(?:article recommendations|cite this|published online)\b/i.test(head))return null;
+      return {kind,text};
+    }
+    // A paired positive control and an exact DOI are needed even to offer
+    // a glyph correction. The operator still has to inspect the original.
+    const m=name.match(/\b([A-Z][A-Z0-9]{2,12}\d)[−-](?=\s|$)/);
+    if(!v.exactDOI||!m||!name.includes(m[1]+'+')||!head.includes(m[1]+'+')||
+       !compact(head).includes(compact(name.replace(m[0],m[1]+'2'))))return null;
+    const bad=m[1]+'2',good=m[1]+'−',re=new RegExp('(?:(?<![A-Za-z0-9])|(?<=CD[0-9]{1,3}2)|(?<=CD[0-9]{1,3}RBlow))'+bad+'(?=CD\\d|[^A-Za-z0-9]|$)','g');
+    const count=(text.match(re)||[]).length;
+    if(!count||count>250||count!==text.split(bad).length-1)return null;
+    return {kind:'符号核对',text:text.replace(re,good),glyph:{bad,good,count}};
+  }
+  // Zotero indexes may preserve form feeds or replace them with whitespace.
+  // Trust page positions only when the split agrees with the native page count.
+  function indexPages(text,total){
+    if(!Number.isSafeInteger(total)||total<2||total>500)return null;
+    for(const re of [/\f/g,/\r?\n\r?\n\r?\n[ \t]*/g]){
+      const starts=[0,...Array.from(text.matchAll(re),m=>m.index+m[0].length)];
+      if(starts.length!==total)continue;
+      const pages=starts.map((start,i)=>text.slice(start,starts[i+1]).trim());
+      if(pages.every(p=>p.length>0))return {starts,pages};
+    }
+    return null;
+  }
+  function mixedArticle(text,title,doi,total){
+    if(!text||text.length<12000)return null;
+    const ev=readingIdentity(text,title,doi);
+    if(!ev.exact||ev.risk||ev.draft||ev.excluded||ev.other)return null;
+    const norm=s=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+    const name=norm(visible(title));
+    if(name.length<35)return null;
+    const cover=/^(?:[^\n]{2,85},\s*Volume\s+\d+\s*\n\s*)?(?:(?:Supplement(?:ary|al)?|Supporting)\s+(?:Information|Materials?|Data|Appendix)|Electronic Supplementary Material|Online Appendix)(?:\s+(?:for|to))?\s*[:：]?\s*\n\s*/i;
+    const body=s=>s.length>=10000&&/^\s*(?:\d+\.?\s*)?(?:introduction|background)\s*$/im.test(s)&&
+      /^\s*(?:\d+\.?\s*)?(?:results|results and discussion|findings)\s*$/im.test(s);
+    const indexed=indexPages(text,total);
+    if(indexed||total){
+      // Preserve warnings for broken or partial indexes, without trusting page numbers.
+      const starts=indexed?.starts||[0,...Array.from(text.matchAll(/\f|\r?\n\r?\n\r?\n[ \t\f]*/g),m=>m.index+m[0].length)];
+      if(starts.length>500)return /(?:supplement(?:ary|al)?|supporting)\s+(?:information|materials?|appendix)\s*\n/i.test(text)?{verified:false,text:null}:null;
+      const pages=indexed?.pages||starts.map((start,i)=>text.slice(start,starts[i+1]).trim());
+      for(let i=1;i<pages.length;i++){
+        const h=pages[i].match(cover);
+        if(!h||!body(pages.slice(0,i).join("\n")))continue;
+        const suffix=text.slice(starts[i]),tail=pages[i].slice(h[0].length,1000);
+        if(/^(?:can be found|is available|available at|see |https?:)/i.test(tail))continue;
+        // A new cover without matching metadata must not be silently passed through.
+        const ids=tail.match(/\b10\.\d{4,9}\/[-._;()/:a-z0-9]+/ig)||[];
+        const canonical=String(doi||'').trim().toLowerCase().replace(/^https?:\/\/(?:dx\.)?doi\.org\//,'');
+        const conflict=ids.some(v=>v.replace(/[.,;]+$/,'').toLowerCase()!==canonical);
+        const repeated=norm(tail).startsWith(name);
+        const figures=/\b(?:figure|fig\.?|table)\s*S\d+\b|\bsupplement(?:ary|al) (?:figure|table|methods)\b/i.test(suffix);
+        if(!repeated&&!figures)continue;
+        if(!indexed)return {verified:false,text:null};
+        const end=starts[i],verified=repeated&&figures&&!conflict&&ev.identity&&ev.exactDOI;
+        return {end,first:i+1,total,verified,text:verified?text.slice(0,end).trimEnd():null};
+      }
+    }
+    // Legacy detection is a warning only. No page count means no automatic cut.
+    const end=text.search(/\n\s*[^\n]{2,85},\s*Volume\s+\d+\s*\n\s*Supplement(?:ary|al) Information\s*\n/i);
+    if(end<0||!body(text.slice(0,end))||!norm(text.slice(end,end+900)).includes(name))return null;
+    return {end,verified:false,text:total?null:text.slice(0,end).trimEnd()};
+  }
+  // Historical evidence is never used for file deletion, binding or replay.
+  function traceSource(source,current,title,doi,total){
+    if(!source?.complete||source.mode!=='PDF_TEXT'||!source.text||!current||
+       source.text.length>2000000||current.length>2000000)return null;
+    if(![source.text,current].every(x=>{
+      const ev=readingIdentity(x,title,doi);
+      return ev.identity&&!ev.excluded&&!ev.risk&&!ev.draft&&!mixedArticle(x,title,doi,total);
+    }))return null;
+    const pages=source.coverage?.total;
+    if(!pages||pages!==total||source.coverage.indexedPages!==pages)return null;
+    if(source.text===current)return {kind:'exact',pages};
+    const a=indexPages(source.text,pages),b=indexPages(current,pages);
+    if(!a||!b)return null;
+    const footer=/^The New England Journal of Medicine Downloaded from nejm\.org at [A-Z .&'-]{3,100} on [A-Za-z]+ \d{1,2}, \d{4}\. For personal use only\. No other uses without permission\. Copyright © \d{4} Massachusetts Medical Society\. All rights reserved\.$/gm;
+    const compact=x=>x.replace(footer,'').replace(/\s+/g,' ').trim();
+    const diff=[],markers=[];
+    let footers=0;
+    for(let i=0;i<pages;i++){
+      const left=a.pages[i],right=b.pages[i];
+      if((left.match(footer)||[]).join()!==(right.match(footer)||[]).join())footers++;
+      const l=compact(left),r=compact(right);
+      if(!l||!r)return null;
+      if(l===r)continue;
+      const symbols=x=>x.replace(/(?:^|\s)[†‡—]+(?=\s|$)/g,'').trim();
+      if(symbols(l)===symbols(r))markers.push(i+1);
+      else diff.push(i+1);
+    }
+    return {kind:diff.length?'different':markers.length?'symbols':footers?'footer':'spacing',pages,footers,diff,markers};
+  }
+  function legacyGap(item,levels){
+    const notes=item.notes.filter(n=>!n.tags.includes('LF:Archive'));
+    if(levels.L1.state==='review'&&item.tags.includes('AI:L1')&&!item.notes.length)return {stage:'L1',kind:'仅有标签'};
+    if(levels.L1.state!=='complete')return;
+    if(levels.L2.state==='review'&&notes.some(n=>n.tags.includes('AI-Butler-Chat'))&&
+      !notes.some(n=>/\[L2\]|Evidence Card|\[L3\]/i.test(visible(n.html))))return {stage:'L2',kind:'保留问答'};
+    if(levels.L2.state!=='complete'||levels.L3.state!=='review'||!item.tags.includes('AI:L3'))return;
+    const candidates=[];
+    for(const n of notes){
+      if(!n.tags.includes('AI-Generated')||n.tags.includes('AI-Butler-Chat')||n.key!==levels.L2.note.key)continue;
+      const body=visible(n.html);
+      if(/\[L3\]|Round\s*[2-9]\b|Review-Ready Statements|Final Deep Reading/i.test(body))return;
+      if(notes.some(other=>other!==n&&/\[L3\]|Round\s*[2-9]\b|Review-Ready Statements|Final Deep Reading/i.test(visible(other.html))))return;
+      const matches=body.split(/ROUND 1\s*[:：]\s*Scientific Question\s*&\s*Study Architecture/i);
+      if(matches.length!==2||!matches[1].includes('Central Scientific Question')||!matches[1].includes('Study Architecture'))continue;
+      const part=matches[1].split(/8\.\s*Round 1 Summary/i);
+      if(part.length!==2)continue;
+      const summary=part[1].split(/\n\s*AI (?:管家|总结)\s*[-–—]/)[0].trim();
+      if(summary.length>=50&&summary.length<=2500&&!/<\/?(?:think|analysis|Paper)>/i.test(summary))candidates.push({stage:'L3',kind:'续读第一轮',summary,note:n.key});
+    }
+    if(candidates.length===1)return candidates[0];
+  }
+  function raisedCitation(items,id){
+    if(!/^GSE\d{5,10}$/.test(id))return false;
+    return items.some((a,i)=>{
+      const b=items[i+1];
+      if(!b||!a.str?.trimEnd().endsWith(id)||/[A-Za-z0-9]/.test(a.str.trimEnd().slice(-id.length-1,-id.length))||
+         !/^[1-9]\d{0,2}$/.test(b.str.trim())||!a.height||!b.height||b.height>=a.height*.95)return false;
+      const [x,y]=a.transform.slice(4),[u,v]=b.transform.slice(4);
+      return a.transform[1]===0&&b.transform[1]===0&&Math.abs(x+a.width-u)<a.height*.45&&v-y>a.height*.12&&v-y<a.height*.85;
+    });
+  }
   function edition(c,title,doi){
     const text=(c.text||'').slice(0,4500),head=text.slice(0,1500);
     const excluded=auxiliary(c)||!!sourceRisk(c.text)||
       /^\s*(?:\d{1,3}|S\d{1,3})?\s*(?:table\s+S\d+[.:]|fig(?:ure)?\.?\s+S\d+[.:]|support(?:ing)? information)|(?:^|\n)\s*(?:supplement(?:ary|al)?\s+(?:data|material|information|figure|table|appendix)|(?:supporting|support) information|description of additional supplementary files|peer review file|reporting summary|correction to|erratum|corrigendum|retraction[: ]|补充(?:材料|资料)|勘误)/i.test(head);
     const disclaimer=/\b(?:accepted for publication.{0,190}not (?:yet )?been through|differences between this version and the version of record|prior to (?:copyediting|typesetting)|not the version of record)\b/i.test(head.replace(/\s+/g,' '));
-    const draft=disclaimer||/\b(?:accepted[\s-]+(?:article(?!\s+(?:online|published))|manuscript|version)|author(?:'s)?[\s-]+manuscript|pre[\s-]?print|uncorrected proof|journal pre-proof|not peer reviewed)\b|录用稿|预印本|作者手稿/i.test(head);
+    const draft=disclaimer||/hhs\s*public\s*access|author\s*manuscript|published in final edited form as/i.test(text)||/\b(?:accepted[\s-]+(?:article(?!\s+(?:online|published))|manuscript|version)|author(?:'s)?[\s-]+manuscript|pre[\s-]?print|uncorrected proof|journal pre-proof|not peer reviewed)\b|录用稿|预印本|作者手稿/i.test(head);
     const published=!draft&&/\b(?:version of record|published (?:online|by)|final published version|publisher.s version)\b|正式出版版/i.test(head);
     const compact=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,'');
     const target=compact(title),specific=(String(title).match(/[a-z0-9]+/ig)||[]).length>=5||(String(title).match(/\p{Script=Han}/gu)||[]).length>=10;
@@ -663,6 +812,9 @@ var LFCore = (() => {
     if(a.mode&&b.mode&&a.mode!==b.mode)return false;
     if(a.pdfKey&&b.pdfKey&&a.pdfKey!==b.pdfKey)return false;
     if(a.mode==='MINERU_TEXT'&&a.attachmentKey&&b.attachmentKey&&a.attachmentKey!==b.attachmentKey)return false;
+    if(a.pdfSelection==='article-main'||b.pdfSelection==='article-main'){
+      if(a.pdfSelection!==b.pdfSelection||!a.originalHash||a.originalHash!==b.originalHash||a.appendixPage!==b.appendixPage)return false;
+    }
     if(a.hash && a.hash===b.hash)return true;
     // Older saved responses contain the exact submitted text. Accept only the
     // same identified text source and page-break-to-space differences.
@@ -1262,6 +1414,7 @@ var LFCore = (() => {
     }
     async _plan(item, level, mode, regenerate, revive, gapsOnly=false, backfill=null) {
       if (!this.canRun() || !item.writable || item.deleted) return;
+      if(this.state.tasks.some(t=>t.scope===item.scope&&t.parent===item.key&&t.backfill?.reviewed&&!['completed','cancelled'].includes(t.status)))return;
       const found=inspect(item,this.pack,this.state.tasks);
       if (mode === 'automatic' && !gapsOnly) for (const t of this.state.tasks) {
         if (t.parent===item.key && t.scope===item.scope && t.mode==='automatic' && stages.indexOf(t.stage)+1>level && !['completed','cancelled','failed'].includes(t.status)) {t.generation++;t.status='cancelled';t.reason='rating-lowered';}
@@ -1394,7 +1547,7 @@ var LFCore = (() => {
         if(matches.length===1) {t.noteKey=matches[0].key;t.status='completed';await this.save();return true;}
         if(matches.length>1) throw new Error('review-duplicate-task-notes');
         if(found[t.stage].state==='complete' && t.revision===0) {t.noteKey=found[t.stage].note.key;t.status='completed';await this.save();return true;}
-        if(!['missing','complete'].includes(found[t.stage].state) && !(t.revision>0 && found[t.stage].state==='deleted')) throw new Error('review-'+found[t.stage].state);
+        if(!['missing','complete'].includes(found[t.stage].state) && !(t.revision>0 && found[t.stage].state==='deleted') && !(t.backfill?.reviewed&&t.backfill.state==='review'&&found[t.stage].state==='review')) throw new Error('review-'+found[t.stage].state);
         const dependencies=stages.slice(0,stages.indexOf(t.stage));
         const blocked=dependencies.find(s=>found[s].state!=='complete');
         if(blocked&&this.state.tasks.some(other=>other.scope===t.scope&&other.parent===t.parent&&other.stage===blocked&&other.status==='cancelled'&&other.reason==='user')&&
@@ -1449,7 +1602,7 @@ var LFCore = (() => {
           found=inspect(item,this.pack,this.state.tasks);
           if((item.notes||[]).some(n=>records(n).some(r=>r.task===t.id))) {t.status='completed';t.noteKey=item.notes.find(n=>records(n).some(r=>r.task===t.id)).key;await this.save();return;}
           if(dependencies.some((s,i)=>found[s].state!=='complete' || !dependencyMatches(found[s],envelope.dependencies[i]))) throw new Error('review-dependency-changed');
-          if(t.revision===0 && found[t.stage].state!=='missing' || t.revision>0 && !['complete','deleted','missing'].includes(found[t.stage].state)) throw new Error('review-concurrent-note');
+          if(t.backfill?.reviewed ? found[t.stage].state!==t.backfill.state : t.revision===0 && found[t.stage].state!=='missing' || t.revision>0 && !['complete','deleted','missing'].includes(found[t.stage].state)) throw new Error('review-concurrent-note');
           const currentInput=t.backfill?await this.p.backfillInput(t,item):await this.p.input(item,t.stage,this.pack,t.cachedOnly?undefined:()=>this.valid(t,item,generation));
           if(!comparableInput(currentInput,envelope.input)) throw new Error('review-source-changed');
           t.status='ready_to_commit';await this.save();
@@ -1540,6 +1693,6 @@ var LFCore = (() => {
       await this.save();
     }
   }
-  return {sourceRisk,readingIdentity,seriesReview,changedUnits,unmatchedSeries,cleanEfforts,nextEffort,totalTokens,chatStream,transient,sameHeading,structuredButler,decision,patchable,fillSections,repeatedStage,auxiliaryHead,letterSlice,versionWarnings,glyphEvidence,quoteRisks,embeddedSelection,readingPlan,readingRole,embeddedQuote,embeddedArchived,stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,linkPages,linkIdentity,linkCandidates,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
+  return {reviewSource,indexPages,mixedArticle,traceSource,legacyGap,raisedCitation,sourceRisk,readingIdentity,seriesReview,changedUnits,unmatchedSeries,cleanEfforts,nextEffort,totalTokens,chatStream,transient,sameHeading,structuredButler,decision,patchable,fillSections,repeatedStage,auxiliaryHead,letterSlice,versionWarnings,glyphEvidence,quoteRisks,embeddedSelection,readingPlan,readingRole,embeddedQuote,embeddedArchived,stages,escape,visible,finalStageInstruction,rating,target,auxiliary,conflictAction,archivedQuote,linkPages,linkIdentity,linkCandidates,oldLinks,repairHrefs,edition,migrationIdentity,printedLabel,overlapsRects,glyphIndex,anchorQuote,citationLabel,migrationLinks,migrationPosition,pageAlignment,reviewAnnotations,readingEvidence,supplementaryPDF,choosePDF,acceptedVersionOf,validate,marker,records,stageIdentity,dependencyMatches,inspect,historicalSummaries,protectedSummary,legacyStage,legacyStages,render,renderBody,recordHTML,markdownHTML,Engine,checkSections,missingSections,cleanResponseText,comparableInput,validateMinerUCache};
 })();
 if (typeof module !== 'undefined') module.exports = LFCore;

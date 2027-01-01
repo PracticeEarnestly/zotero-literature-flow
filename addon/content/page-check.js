@@ -13,7 +13,7 @@ window.lfComparePages=async function(left,right,count,stop){
       const block=tail+String.fromCharCode(...bytes.subarray(i,i+8192));
       if(left.archiveOnly)requireMatch(!/\/(?:JavaScript|RichMedia|Encrypt|Launch)\b/.test(block),'含主动操作或加密，需单独检查');
       else requireMatch(!/\/(?:ByteRange|EmbeddedFile|JavaScript|RichMedia|Encrypt|Launch|OCProperties)\b/.test(block)&&
-        (left.inspectOnly||left.noteLinks||left.layoutOnly||left.migrate||!/\/AcroForm\b/.test(block)),
+        (left.citation||left.inspectOnly||left.noteLinks||left.layoutOnly||left.migrate||!/\/AcroForm\b/.test(block)),
         '存在签名、表单、图层、嵌入对象或操作，保留原件');
       tail=block.slice(-64);
     }
@@ -146,6 +146,16 @@ window.lfComparePages=async function(left,right,count,stop){
     const a=await open(left.bytes);
     // Passive extraction only. Never render, open embedded files, follow
     // actions or treat this output as evidence for deleting a document.
+    if(left.citation){
+      const pages=[];
+      requireMatch(!right&&count<=150,'需人工核对上标');
+      for(let i=1;i<=count;i++){
+        const p=await a.getPage(i),items=(await p.getTextContent()).items.filter(t=>t.str?.trim());
+        if(items.some(t=>t.str.includes(left.citation)))pages.push(items.map(({str,width,height,transform})=>({str,width,height,transform})));
+        p.cleanup();
+      }
+      return pages;
+    }
     if(left.archiveOnly){
       requireMatch(!right&&!left.migrate&&!left.noteLinks&&!left.layoutOnly&&!left.inspectOnly,'无效的提取模式');
       const marks=await embedded(a),pages=[];

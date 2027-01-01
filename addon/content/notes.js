@@ -102,6 +102,7 @@ var LFNotes = (()=>{
   }
   function assemble(item,pack,history,incoming=null,formatted={},options={}){
     const all=item.notes||[],live=all.filter(n=>!(n.tags||[]).includes('LF:Archive'));
+    if(live.some(n=>n.tags?.includes('LF:Revision')))throw Error('review-protected-revision');
     const combined=live.filter(n=>(n.tags||[]).includes('LF:Combined'));
     if(combined.length>1)throw new Error('review-multiple-combined-notes');
     const target=combined[0],parts=target?split(target):{prefix:'<div><h3>[Literature Flow] 综合阅读 · '+C.escape(item.title)+'</h3>',suffix:'</div>',blocks:{}};

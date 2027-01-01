@@ -14,11 +14,12 @@ with zipfile.ZipFile(p) as z:
     if update['version']==v:
         assert update['update_hash']=='sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()
         assert update['update_link'].endswith('/v'+v+'/'+p.name)
-    ET.fromstring(z.read('content/panel.xhtml'))
+    panel=ET.fromstring(z.read('content/panel.xhtml'))
+    assert panel.findtext('.//{*}header/{*}h1/{*}span')==v,'panel version differs from manifest'
     for asset in ('panel.css','panel.js','dashboard.js','health-panel.js','page-check.js','editions-panel.js'):
         assert f'{asset}?v={v}'.encode() in z.read('content/panel.xhtml')
     assert z.read('FullTextFlow-LICENSE')==(root/'fulltext/LICENSE').read_bytes()
-    assert z.read('content/ocr.js') and z.read('content/review.js') and z.read('content/editions.js') and z.read('content/health.js') and z.read('content/health-panel.js')
+    assert z.read('content/mineru.js') and z.read('content/ocr.js') and z.read('content/review.js') and z.read('content/editions.js') and z.read('content/health.js') and z.read('content/health-panel.js')
     assert b'class RepairAnnotations' in z.read('content/fulltext/module.js')
     assert [n for n in z.namelist() if n.endswith('manifest.json')]==['manifest.json']
     for dialog in ('task-manager','duplicate-manager','auth-window'):

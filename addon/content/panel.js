@@ -10,6 +10,9 @@ const reasonLabels={'waiting-reading-only':'已选择仅读版本，AI 分析暂
 reasonLabels['output-wrong-stage']='模型返回了第一轮分析，未生成 L3 最终结果；可检查已存结果或重新请求。';
 reasonLabels['retry-wrong-stage']='模型返回了第一轮分析，正在自动安排一次重试。';
 Object.assign(reasonLabels,{
+  'review-font':'题名符号与索引不一致，请在健康中心核对原页',
+  'review-mixed-article':'主文与附录混排，请在健康中心核对正文范围',
+  'review-protected-revision':'本条有独立修订，已保护旧笔记，请在健康中心复核',
   'review-history-changed':'历史补齐条件未通过，请核对原笔记、主文和评分。',
   'waiting-history-sync':'等待同步完成，随后自动复核',
   'retry-empty-response':'未收到正文，保留原响应并重试一次',
@@ -146,6 +149,9 @@ const finding=r=>r.findings.some(f=>!['merged','aux'].includes(f.group));
 const hasFinding=(r,k)=>r.findings.some(f=>f.group===k);
 const healthGroups={
   issues:['需核对',r=>finding(r)||r.issues.length&&!r.held||r.active.length],
+  revisions:['修订与续读',r=>r.revisions?.length&&r.readable?.length&&!r.held],
+  mixed:['主文含附录',r=>r.mixed?.length],
+  traces:['历史来源追溯',r=>r.traces?.length],
   source:['全文来源风险',r=>hasFinding(r,'source')],
   updated:['正式版候选',r=>hasFinding(r,'updated')],
   geo:['数据编号待核对',r=>hasFinding(r,'geo')],
@@ -178,7 +184,7 @@ function showInspection(){
     b.dataset.group=key;b.onclick=()=>chooseFilter(key);buttons.appendChild(b);
   }
   const shown=rows.filter(healthGroups[scanFilter][1]).filter(r=>!query||
-    [r.title,r.key,...r.files,...r.aux,...r.findings.map(f=>f.text)].join(' ').toLowerCase().includes(query));
+    [r.title,r.key,...r.files,...r.aux,...(r.traces||[]).map(t=>t.note),...r.findings.map(f=>f.text)].join(' ').toLowerCase().includes(query));
   const visible=shown.slice(0,scanLimit),canPick=visible.filter(selectable);
   $('wholeSelect').hidden=!canPick.length;
   $('wholeSelect').onclick=()=>{
@@ -215,6 +221,31 @@ function showInspection(){
       if(issue.action)action('核对编号并修正',()=>api.fixGeo(issue.action,v=>confirm(
         v.title+'\n'+v.note+' · '+v.stage+'\n笔记片段\n'+v.context+'\n原文片段\n'+v.excerpt+
         '\n仅将这一处 '+v.wrong+' 改为 '+v.right+'？将先备份笔记。更改会随 Zotero 同步。')));
+    }
+    for(const t of row.traces||[]){
+      const detail=make('div');detail.className='hint';
+      const keys=t.matches.map(v=>v.pdf).join('、');
+      detail.textContent=[t.stage,t.note?'旧笔记 '+t.note:'未记录笔记键',keys?'候选 '+keys+'，仅供对照，不自动重绑':'证据不足，保留原记录'].join(' · ');
+      line.append(detail);
+    }
+    if(row.emptyZip&&!row.held&&!row.active.length)action('用本机解析结果重建',async()=>{
+      if(!queueState?.cacheFolder){if(!await api.chooseMinerUFolder(window))return false;await refreshQueue();}
+      return api.rebuildLocal(row.id,row.emptyZip,v=>confirm(v.title+'\n'+v.pdf+' · '+v.pages+' 页 · '+v.images+' 个图表文件。保留原空包，另存新 ZIP 并随 Zotero 同步，不自动绑定。继续？'));
+    });
+    if(row.emptyZip&&!row.held&&!row.active.length)action('从同源 ZIP 重建缓存',()=>api.rebuildCache(window,row.id,row.emptyZip,v=>confirm(
+      row.title+'\n来源 PDF '+v.pdf+' · '+v.pages+' 页。保留空缓存和全部附件，另存完整缓存，不自动绑定。继续？')));
+    if(row.legacyHint)hint.textContent+=' · '+row.legacyHint;
+    if(!row.held&&!row.active.length&&row.revisions?.length){
+      action('另存已核对的主文',()=>api.pickReviewedPDF(window,row.id,v=>confirm(
+        v.title+'\n'+v.file+'\n将核对题名、DOI 和页数。保留原附件，新文件会随 Zotero 同步。继续？')));
+      const stage=row.revisions[0];
+      for(const key of row.readable||[])action('复核 '+key+' · 独立生成 '+stage,async()=>{
+        const p=await api.previewRevision(row.id,key,stage);
+        return api.startRevision(p.token,v=>confirm([v.title,v.reason+' · '+v.kind+' '+v.pdf+' · '+v.pages+' 页',v.doi,v.excerpt,
+          v.glyph?'请对照原页确认 '+v.glyph.bad+' → '+v.glyph.good+'，仅修正此次阅读输入的 '+v.glyph.count+' 处。':'',
+          v.appendixPage?'仅送读正文第 1–'+(v.appendixPage-1)+' 页，第 '+v.appendixPage+' 页起的附录不送读。':'',
+          '确认来源后调用本机模型，新建独立 '+stage+' 笔记，保留旧笔记、附件及批注。笔记将随 Zotero 同步。'].filter(Boolean).join('\n')));
+      });
     }
     if(scanFilter==='log')for(const e of row.log){
       const detail=make('div');
@@ -369,14 +400,19 @@ for(const id of extraAlerts)$(id).onchange=async()=>{
     message(enabled?'已开启该类飞书提醒。':'已关闭该类飞书提醒。');
   }catch(e){message(e.message);}finally{await refreshQueue();}
 };
-for(const id of ['autoFetch','resumePDF','autoRepairPDF','repairDelivery','autoOrganizePDF'])$(id).onchange=async()=>{
+for(const id of ['autoFetch','resumePDF','autoRepairPDF','repairDelivery','autoOrganizePDF','autoMinerU'])$(id).onchange=async()=>{
   const enabled=$(id).checked;
   try{
     if(id==='repairDelivery'&&enabled&&!confirm('允许个人库阅读任务在其他来源均未通过时把 DOI 或 PMID 提交聚联？可能消耗额度。仅 Zotero 策略下不会提交。'))return;
+    if(id==='autoMinerU'&&enabled&&!confirm('仅用本机已有的 MinerU 解析结果，按页核对后另存同源 ZIP。原空包保留，不自动绑定。新附件将随 Zotero 同步。开启？'))return;
     if(id==='autoOrganizePDF'&&enabled&&!confirm('仅在个人库新增 PDF 后整理同一条目。完全相同的副本或已核实的旧稿和对应 MinerU 缓存将移入回收站。批注合并或转为笔记。历史条目请手动扫描。开启自动整理？'))return;
     if(id==='autoFetch'&&enabled&&!confirm('仅对今后新增的个人库文献自动找全文。按当前策略可能向聚联发送文献信息并消耗额度。确认开启？'))return;
     await api.pipelineOption(id,enabled);
   }catch(e){message(e.message);}finally{await refreshQueue();}
+};
+$('chooseMinerUFolder').onclick=async()=>{
+  try{if(await api.chooseMinerUFolder(window))message('已保存本机目录。更换目录后需重新开启自动重建。');}
+  catch(e){message(e.message);}finally{await refreshQueue();}
 };
 $('recheckPaper').onclick=()=>refresh().catch(e=>message(e.message));
 $('restorePDF').onclick=async()=>{
@@ -605,10 +641,14 @@ function renderQueue(){
 }
 function renderAutomation(){
   const q=queueState,active=q.role==='executor'&&q.auto&&!q.paused;
+  $('autoMinerU').disabled=!q.cacheFolder;
+  $('mineruRepairStatus').textContent=(q.cacheFolder?'已设置本机目录。只使用已解析的同源结果，保留原空包。':'先选择本机 MinerU 的 attachment 目录。不会上传文件或启动解析。')+(q.cacheMessage||'');
+  const scan=q.cacheScan;
+  if(scan)$('mineruRepairStatus').textContent+=' 本次运行优先检查 '+scan.priority+' 次，常规检查 '+scan.regular+' 次，跳过已修复 '+scan.skipped+' 次，待核对 '+scan.pending+' 个。';
   $('pdfEditions').hidden=q.role!=='executor';
   $('pdfHealth').hidden=q.role!=='executor';
   $('pipelineOptions').hidden=q.role!=='executor';
-  for(const id of ['autoFetch','resumePDF','autoRepairPDF','repairDelivery','autoOrganizePDF'])$(id).checked=q[id];
+  for(const id of ['autoFetch','resumePDF','autoRepairPDF','repairDelivery','autoOrganizePDF','autoMinerU'])$(id).checked=q[id];
   for(const id of extraAlerts){$(id).checked=!!q.alerts?.[id];$(id).disabled=!q.publishing;}
   $('auditSection').hidden=q.role!=='executor';
   if(!$('auditReport').hidden)$('fillGaps').disabled=!auditRows.length||!q.auto||q.paused||$('checkGaps').disabled;

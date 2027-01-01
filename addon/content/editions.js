@@ -419,7 +419,11 @@ var LFEditions = function({pdfRole=()=>'auto',C,Zotero,IOUtils,PathUtils,engine,
     for(const a of pdfs){
       const doc=await readPDF(a,parent);
       if(doc.broken)broken.push(doc);
-      else if(!doc.edition.excluded)docs.push(doc);
+      else if(!doc.edition.excluded){
+        check(!C.mixedArticle(doc.parsed.text,parent.getField('title'),parent.getField('DOI'),doc.parsed.totalPages),
+          '主文包含附录，保留原件、批注和配套缓存');
+        docs.push(doc);
+      }
     }
     check(docs.length&&docs.length+broken.length>=2,'没有可验证的完整主文，补充材料和勘误保留');
     const title=parent.getField('title'),doi=parent.getField('DOI');

@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 // Read-only evidence and guarded, profile-local repair offers.
 var LFReview = function({C,N,Zotero,IOUtils,PathUtils,engine,dir,pack,get,isFilePDF,
-  fulltextSource,read,atomic,uuid,hash,zipInfo,protectedItem,responsePath}){
+  fulltextSource,read,atomic,uuid,hash,zipInfo,protectedItem,responsePath,citationProof,canReadMixed,inspectMinerU,hintEmpty}){
+  const refreshed=new Map();
   const s=engine.state, offers=new Map(), folder=PathUtils.join(dir,'health-backups');
   const idOf=i=>i.scope+'/'+i.key;
   const ensure=(ok,msg='内容、权限或任务状态已变化，请重新巡检')=>{if(!ok)throw Error(msg);};
@@ -37,14 +38,28 @@ var LFReview = function({C,N,Zotero,IOUtils,PathUtils,engine,dir,pack,get,isFile
     const cache=await IOUtils.stat(info.cache);
     if(cache.size>16*1024*1024)return {problem:'文本过大，需分段核对'};
     const text=await IOUtils.readUTF8(info.cache);
-    return text.trim()?{text,fingerprint}:{problem:'索引为空',fingerprint};
+    return text.trim()?{text,fingerprint,total:info.stats?.total}:{problem:'索引为空',fingerprint};
   }
   async function checkCache(parent,z,atts,row){
     try{
       const path=await z.getFilePathAsync();
       if(!path||!await IOUtils.exists(path))return report(row,'cache',z.key+' · MinerU 缓存尚未下载');
       const st=await IOUtils.stat(path);
-      if(!st.size)return report(row,'cache',z.key+' · MinerU 缓存为空，保留 PDF，按需重新解析');
+      if(!st.size){
+        const pdf=z.attachmentFilename?.match(/^LLM-for-Zotero-MinerU-cache-([A-Z0-9]{8})\.zip$/i)?.[1];
+        if(pdf&&row.files.length===1&&row.files[0]===pdf){
+          const ref=s.cacheRepairs?.[row.key.split('/')[0]+'/'+z.key];
+          const copy=ref&&atts.find(a=>a&&!a.deleted&&a.key===ref.zip);
+          if(copy&&ref.pdf===pdf&&ref.parent===parent.key){
+            const v=await inspectMinerU(parent,atts.find(a=>a.key===pdf),copy);
+            if(v.pdfHash===ref.hash&&v.zipHash===ref.digest&&v.total===v.pdfPages&&!v.missingCount)
+              return report(row,'aux',z.key+' · 已保留原空缓存，重建包 '+copy.key+' · '+v.total+' 页');
+          }
+          row.emptyZip={pdf,key:z.key};
+          hintEmpty(z);
+        }
+        return report(row,'cache',z.key+' · MinerU 缓存为空，保留原件，可用同源完整 ZIP 重建');
+      }
       if(st.size>64*1024*1024)return report(row,'cache',z.key+' · 缓存超过核验上限');
       const meta=zipInfo(path),pdf=atts.find(a=>!a.deleted&&a.key===meta.pdf&&a.parentItemID===parent.id);
       if(!pdf||pdf.attachmentContentType!=='application/pdf'||!meta.parent)return report(row,'cache',z.key+' · 未匹配来源 PDF');
@@ -117,23 +132,74 @@ var LFReview = function({C,N,Zotero,IOUtils,PathUtils,engine,dir,pack,get,isFile
   }
   async function completed(row,item,t,levels,files){
     const add=(group,detail,token)=>report(row,group,t.stage+' · '+detail,token);
+    refreshed.delete(t.id);
     if(t.rolledBack)return;
-    if(!t.response)return add('review','无已存响应，无法核验原输入');
+    const unavailable=reason=>{
+      row.traces.push({stage:t.stage,note:t.noteKey,status:reason,matches:[]});
+      add('review',reason+'，无法核验原输入');
+    };
+    if(!t.response)return unavailable('无已存响应');
     const part=levels[t.stage];
     if(part?.note?.record&&part.note.record.task!==t.id&&s.tasks.some(x=>x.id===part.note.record.task&&x.status==='completed'))return;
     const e=await envelope(t);
-    if(!e)return add('review','已存响应缺失或版本不符');
+    if(!e)return unavailable('已存响应缺失或版本不符');
     const src=e.input,old=files.find(f=>f.key===src.pdfKey),risk=C.sourceRisk(src.text);
+    const mixed=old?.mixed;
+    if(mixed?.verified&&src.mode==='PDF_TEXT'&&src.text===old.text&&src.coverage?.total===old.pages&&currentTask(t,levels)){
+      row.revisions.push(t.stage);
+      add('source','原输入包含第 '+mixed.first+' 页起的附录，可独立重读正文 · '+src.pdfKey);
+    }
+    const changed=old?.text&&!old.mixed&&!old.risk&&!t.backfill?.reviewed&&src.pdfSelection!=='section'&&
+      src.pdfSelection!=='article-main'&&old.text!==src.text;
+    if((!old||changed)&&src.pdfKey&&!risk&&src.mode==='PDF_TEXT'){
+      let status=old?'同键索引已变化':'附件已移除或无法定位';
+      if(!old)try{
+        const a=await Zotero.Items.getByLibraryAndKeyAsync(item.libraryID,src.pdfKey);
+        if(a&&a.parentItemID===item.id&&a.libraryID===item.libraryID)
+          status=a.deleted?'原附件在回收站':'原附件已作为独立材料保护';
+      }catch{}
+      const matches=[];
+      for(const f of files){
+        if(!f.text||f.risk||f.mixed||old&&f!==old)continue;
+        const evidence=C.traceSource(src,f.text,item.title,row.doi,f.pages);
+        if(evidence)matches.push({pdf:f.key,...evidence});
+      }
+      const proof=matches.length===1?matches[0]:null;
+      const result=!proof?(matches.length?'多个候选，需人工选择':'没有可确认的同版候选'):
+        proof.kind==='exact'?'文字逐字相同':proof.kind==='spacing'?'仅分页或空白不同':
+        proof.kind==='footer'?'仅下载页脚及空白不同':proof.kind==='symbols'?'脚注或破折号不同，第 '+proof.markers.join('、')+' 页':
+        '仍有正文差异，第 '+proof.diff.slice(0,10).join('、')+' 页';
+      const details=proof?' → '+proof.pdf+' · '+proof.pages+' 页'+(proof.footers?' · '+proof.footers+' 页下载标记不同':''):'';
+      row.traces.push({stage:t.stage,note:t.noteKey,original:src.pdfKey,status,matches});
+      const group=old&&proof?.kind==='spacing'?'aux':'source';
+      add(group,status+' · '+src.pdfKey+details+' · '+result+'。保留原笔记和来源记录');
+    }
+    if(risk)row.revisions.push(t.stage);
     if(risk)add('source','原输入为'+descriptions[risk]+' · '+src.pdfKey);
-    else if(src.pdfKey&&!old)add('source','原附件已移除或改为独立附件 · '+src.pdfKey);
+    else if(src.pdfKey&&!old&&src.mode!=='PDF_TEXT')add('source','原附件已移除或改为独立附件 · '+src.pdfKey);
+    else if(mixed&&!mixed.verified)add('source','附录起始页尚未核实 · '+src.pdfKey);
     else if(old?.text&&src.mode==='PDF_TEXT'&&src.pdfSelection!=='section'&&
+      !(src.pdfSelection==='article-main'&&mixed?.verified&&src.appendixPage===mixed.first&&src.text===mixed.text&&hash(old.text)===src.originalHash)&&
+      !(t.backfill?.reviewed&&hash(old.text)===src.originalHash&&hash(src.text)===t.backfill.hash)&&
       old.text.replace(/\s/g,'')!==src.text.replace(/\s/g,''))add('review','当前索引与原输入不同 · '+old.key);
+    if(old?.font&&t.backfill?.reviewed&&t.backfill.glyph&&currentTask(t,levels)&&
+       t.backfill.pdf===old.key&&hash(old.text)===t.backfill.rawHash&&hash(src.text)===t.backfill.hash&&
+       C.reviewSource(old.text,item.title,t.backfill.doi)?.text===src.text)old.checked=true;
     const better=src.pdfSelection==='section'?[]:files.filter(f=>f.key!==src.pdfKey&&f.primary&&
       (risk||!old||f.text.length>src.text.length*1.5||C.edition({text:src.text},item.title,'').draft));
     if(better.length)add('updated','有正式版候选 '+better.map(f=>f.key).join('、')+'，请对照原输入后决定是否重读');
     const answer=C.validate(e.response,t.stage,pack).text;
     const geo=C.seriesReview(src.text,answer);
-    for(const id of geo.citations)add('geo','疑似引文连写 '+id+'，请核对原页');
+    const unresolved=[];
+    for(const id of geo.citations){
+      let proof=false;
+      if(old?.text===src.text&&old.pdf&&currentTask(t,levels)&&part.note.html.includes(id))
+        try{proof=await citationProof(old.pdf,id,old.pages);}catch{}
+      if(!proof){unresolved.push(id);add('geo','疑似引文连写 '+id+'，请核对原页');}
+    }
+    if(currentTask(t,levels)&&old?.text===src.text){
+      refreshed.set(t.id,{generation:t.generation,note:t.noteKey,stamp:stamp(part.note),missing:geo.missing,citations:unresolved});
+    }
     for(const id of geo.missing){
       if(currentTask(t,levels)&&!part.note.html.includes(id))continue;
       let change;
@@ -144,6 +210,22 @@ var LFReview = function({C,N,Zotero,IOUtils,PathUtils,engine,dir,pack,get,isFile
     for(const unit of C.changedUnits(src.text,answer))add('review','浓度待核对 · '+unit);
   }
   async function inspect(row,item,parent,atts,tasks,levels){
+    row.revisions=[];row.mixed=[];row.readable=[];row.parts=[];row.traces=[];
+    row.doi=parent.getField('DOI');
+    const mark=(f,a)=>{
+      const m=f.text&&C.mixedArticle(f.text,item.title,row.doi,f.total);
+      if(!m)return false;
+      f.mixed=m;f.pages=f.total;f.key=a.key;f.pdf=a;
+      row.mixed.push(a.key);
+      row.parts.push({key:a.key,first:m.first,total:m.total,verified:m.verified});
+      if(m.verified){
+        report(row,'aux',a.key+' · 正文 1–'+(m.first-1)+' 页，附录 '+m.first+'–'+m.total+' 页。保留完整 PDF 与批注');
+        if(C.reviewSource(f.text,item.title,row.doi)&&canReadMixed(a))row.readable.push(a.key);
+      }else report(row,'review',a.key+' · 疑似混排，题名或分页不完整，暂停自动阅读');
+      return true;
+    };
+    const gap=C.legacyGap(item,levels);
+    if(gap&&C.stages.indexOf(gap.stage)<row.level){row.legacyHint=gap.kind;row.revisions.push(gap.stage);}
     row.findings=[];row.reindex=[];row.rating=C.rating(item.extra,item.tags,s.tagAdapter).value;
     const files=[],doi=parent.getField('DOI');
     for(const a of atts){
@@ -151,7 +233,13 @@ var LFReview = function({C,N,Zotero,IOUtils,PathUtils,engine,dir,pack,get,isFile
       if(a.attachmentContentType==='application/zip'&&/mineru/i.test([a.attachmentFilename,a.getField('title')].join(' '))){
         await checkCache(parent,a,atts,row);continue;
       }
-      if(!isFilePDF(a))continue;
+      if(!isFilePDF(a)){
+        if(row.aux.includes(a.key))try{
+          const f=await fileInfo(a);
+          if(mark(f,a))files.push(f);
+        }catch{}
+        continue;
+      }
       try{
         const f=await fileInfo(a);f.key=a.key;files.push(f);
         if(f.problem){
@@ -161,14 +249,26 @@ var LFReview = function({C,N,Zotero,IOUtils,PathUtils,engine,dir,pack,get,isFile
           continue;
         }
         const v=C.readingIdentity(f.text,item.title,doi);
-        f.risk=v.risk;f.primary=v.identity&&!v.excluded&&!v.draft&&!v.risk;
+        f.pdf=a;f.pages=f.total;
+        if(!mark(f,a)&&!v.risk&&C.reviewSource(f.text,item.title,doi))row.readable.push(a.key);
+        f.risk=v.risk;f.primary=!f.mixed&&v.identity&&!v.excluded&&!v.draft&&!v.risk;
         if(v.risk)report(row,'source',a.key+' · 疑似'+descriptions[v.risk]+'，请保留并核对主文');
-        else if(v.font)report(row,'review',a.key+' · 题名或正负号与索引不同，请对照原页');
+        else if(v.font)f.font=true;
       }catch{report(row,'index',a.key+' · 无法核对本地文件');}
     }
     for(const t of tasks)if(t.status==='completed'){
       try{await completed(row,item,t,levels,files);}catch{report(row,'review',t.stage+' · 已保存的输出无法核验');}
     }
+    if(row.mixed.length)for(const stage of C.stages){
+      const part=levels[stage];
+      if(part?.state!=='complete'||!part.note||tasks.some(t=>t.stage===stage&&t.status==='completed'&&!t.rolledBack&&
+        (part.note.key===t.noteKey||part.note.record?.task===t.id)))continue;
+      row.traces.push({stage,note:part.note.key,status:'缺少原始任务',matches:[]});
+      report(row,'review',stage+' · 历史笔记缺少对应任务，无法确认是否读入附录，保留原笔记');
+    }
+    for(const f of files)if(f.font&&!f.checked)report(row,'review',f.key+' · 题名或正负号与索引不同，请对照原页');
+    if(row.parts.some(m=>m.verified&&row.readable.includes(m.key)))row.revisions.push(...row.missing);
+    row.revisions=C.stages.filter((stage,i)=>i<row.level&&(row.revisions.includes(stage)||row.level>1&&row.missing.includes(stage)));
     const last=[...(s.healthLog||[])].reverse().find(a=>a.key===row.key&&a.type==='geo'&&!a.undone);
     if(last&&item.notes.some(n=>n.key===last.note&&stamp(n)===last.after))row.undo=last.id;
     row.log=(s.healthLog||[]).filter(a=>a.key===row.key).slice(-6).reverse().map(({at,type,note,pdf,undone,stage,wrong,right})=>({at,type,note,pdf,undone,stage,wrong,right}));
@@ -300,8 +400,17 @@ var LFReview = function({C,N,Zotero,IOUtils,PathUtils,engine,dir,pack,get,isFile
   }
   // Keep the immutable response and provenance. Only suppress the warning
   // when this exact managed note still contains the confirmed edit.
+  function latest(t){
+    const v=refreshed.get(t.id);
+    if(v&&v.generation===t.generation&&v.note===t.noteKey)try{
+      const p=Zotero.Items.get(t.itemID),n=Zotero.Items.getByLibraryAndKey(p.libraryID,t.noteKey);
+      if(p.key===t.parent&&!p.deleted&&n&&!n.deleted&&(n.parentID??n.parentItemID)===p.id&&
+        stamp({id:n.id,key:n.key,html:n.getNote(),tags:n.getTags().map(x=>x.tag)})===v.stamp)return v;
+    }catch{}
+  }
+  const pendingCitations=t=>latest(t)?.citations??t.provenance?.possibleCitations;
   function pendingSeries(t){
-    const ids=t.provenance?.unmatchedSeries;
+    const ids=latest(t)?.missing??t.provenance?.unmatchedSeries;
     if(!ids?.length||!s.healthLog?.length)return ids;
     try{
       const fixes=s.healthLog.filter(e=>e.type==='geo'&&e.task===t.id&&!e.undone&&e.note===t.noteKey);
@@ -315,5 +424,5 @@ var LFReview = function({C,N,Zotero,IOUtils,PathUtils,engine,dir,pack,get,isFile
       return ids.filter(id=>html.includes(id)||!fixes.some(e=>e.wrong===id&&html.includes(e.right)));
     }catch{return ids;}
   }
-  return {inspect,correct,undo,reindex,arrival,pendingSeries};
+  return {inspect,correct,undo,reindex,arrival,pendingSeries,pendingCitations};
 };

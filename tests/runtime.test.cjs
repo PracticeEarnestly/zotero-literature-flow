@@ -19,7 +19,7 @@ function runtime(acquisition){
  Components.classes['@mozilla.org/security/hash;1'].createInstance=()=>({SHA256:1,init(){this.h=crypto.createHash('sha256');},update(b){this.h.update(b);},finish(){return this.h.digest('latin1');}});
  const IOUtils={exists:async p=>files.has(p),read:async p=>Buffer.from(files.get(p)),copy:async(a,b)=>files.set(b,files.get(a)),readUTF8:async p=>{if(!files.has(p))throw new Error('not found');return files.get(p);},writeUTF8:async(p,v)=>files.set(p,v),makeDirectory:async()=>{},stat:async()=>({size:3,lastModified:123})};
  const context=vm.createContext({acquisition,Zotero,Services,Components,IOUtils,PathUtils:path.posix,TextEncoder,AbortController,rootURI:'resource://test/',setTimeout:(fn,ms)=>{const id=++timerID;timers.push({id,fn,ms});return id;},clearTimeout:id=>{const index=timers.findIndex(t=>t.id===id);if(index>=0)timers.splice(index,1);},ChromeUtils:{importESModule:()=>({FilePicker:class{modeOpen=0;modeSave=1;returnCancel=1;file='/export.json';init(){}appendFilter(){}async show(){return 0;}}})},fetch:async(url,options)=>{assert(!tx);requests++;return {ok:true,json:async()=>url.endsWith('/models')?{data:[{id:'test'}]}:{choices:[{finish_reason:'stop',message:{content:'A supported finding.\nDATA_AVAILABILITY: NotReported\nDATA_ACCESSION: Not reported\nZOTERO_TAGS_JSON_START\n{"evidence":["Evidence:E2"]}\nZOTERO_TAGS_JSON_END'}}]}};}});
- for(const f of ['lib/markdown-it.min.js','core.js','notes.js','center.js','health.js','review.js','ocr.js','editions.js','workflow.js'])vm.runInContext(fs.readFileSync('addon/content/'+f,'utf8'),context,{filename:f});
+ for(const f of ['lib/markdown-it.min.js','core.js','notes.js','center.js','health.js','review.js','revision.js','mineru.js','ocr.js','editions.js','workflow.js'])vm.runInContext(fs.readFileSync('addon/content/'+f,'utf8'),context,{filename:f});
  return {context,Zotero,Services,logins,files,items,menus,timers,parent,lib,collections,openedNotes,get requests(){return requests;},get saves(){return saves;},get commits(){return commits;},get args(){return args;},async start(){await context.LiteratureFlow.startup();menus[0].menus[0].menus[0].onCommand(null,{items:[parent]});},async configure(){await args.api.configure({role:'executor',baseURL:'http://localhost:9527/v1',model:'test'},'local-test-key');await args.api.resume();},async tick(){await timers.shift().fn();}};
 }
 test('host adapter startup is standby, menus register once, selection is read-only',async()=>{const r=runtime();await r.start();assert.equal(r.menus.length,3);const v=await r.args.api.view(r.args,false);assert.equal(v.role,'reader-standby');assert.equal(r.requests,0);assert.equal(r.saves,0);assert.equal(v.items[0].input.mode,'PDF_TEXT');await r.context.LiteratureFlow.shutdown();});
@@ -1127,6 +1127,9 @@ test('failed tasks require proof of deletion; explicit restore stays visible unt
  await r.tick();assert(!(await api.dashboard()).rows.some(t=>t.archived));
  Z.Sync.Runner.syncInProgress=false;await r.tick();
  const d=await api.dashboard();assert.deepEqual(plain(d.rows.filter(t=>t.archived).map(t=>t.key)),['KEY00001','KEY00004']);
+ const orphans=(await api.auditLibrary()).orphan;
+ assert(!orphans.some(o=>['KEY00001','KEY00004'].includes(o.key)));
+ assert(orphans.some(o=>o.key==='KEY00002'));
  assert.equal(await api.operate(d,'restore',[d.rows[0].token]),1);
  runtime.lastObserver.notify('trash','item',[]);await r.tick();
  assert(!(await api.dashboard()).rows[0].archived);
@@ -1167,4 +1170,140 @@ test('verified OCR registration survives restart and sync blocks restoration',as
  await sim.start();await sim.tick();assert(!sim.files.has('/cache/pdf'));
  sim.Zotero.Sync.Runner.syncInProgress=false;await sim.tick();
  assert.equal(sim.files.get('/cache/pdf'),r.files.get('/cache/pdf'));
+});
+async function revisionFixture(){
+ const r=await historyFixture(),api=r.args.api,field=r.parent.getField;
+ r.parent.getField=k=>k==='DOI'?'10.1111/main':field(k);
+ r.files.set('/cache/pdf',r.parent.getField('title')+'\n10.1111/main\n'+'Study article text. '.repeat(200));
+ await api.configure({role:'executor',baseURL:'http://localhost:9527/v1',model:'Qwen3.8-27B-FP8'});
+ await api.resume();await api.startAutomation();
+ return {r,api,preview:()=>api.previewRevision(1,'PDF00001','L1')};
+}
+test('single reviewed task is opt-in, non-replayable and leaves parent and original notes intact',async()=>{
+ const {r,api,preview}=await revisionFixture();r.parent.tags=['AI:L1'];
+ assert.equal(await api.startRevision((await preview()).token,()=>false),false);
+ const p=await preview();assert.equal(p.reason,'仅有标签');
+ const id=await api.startRevision(p.token,()=>true);
+ await assert.rejects(api.startRevision(p.token,()=>true));await r.tick();
+ const t=(await api.queue()).tasks.find(v=>v.id===id);
+ assert.equal(t.status,'completed',t.reason);assert.deepEqual(r.parent.tags,['AI:L1']);
+ assert.equal(r.commits,1);assert.equal((await api.inspectOne(1)).levels[0],'complete');
+ await assert.rejects(preview());assert.equal(r.saves,1);
+});
+test('review detects new note, changed PDF and protected role before spending a call',async()=>{
+ const {r,api,preview}=await revisionFixture();const p=await preview();
+ r.items.set(80,{id:80,key:'KEEP0001',getTags:()=>[],getNote:()=>'<p>original</p>'});r.parent.notes=[80];
+ await assert.rejects(api.startRevision(p.token,()=>true));
+ const q=await preview();r.files.set('/attachment/paper.pdf','changed');await assert.rejects(api.startRevision(q.token,()=>true));
+ await api.setPDFRole(r.args,'PDF00001','supplement');await assert.rejects(preview());assert.equal(r.saves+r.requests,0);
+});
+test('reviewed source change while generating preserves response without writing',async()=>{
+ const {r,api,preview}=await revisionFixture();const send=r.context.fetch;
+ r.context.fetch=async(...args)=>{const result=await send(...args);r.files.set('/cache/pdf',r.files.get('/cache/pdf')+' edit');return result;};
+ await api.startRevision((await preview()).token,()=>true);await r.tick();
+ const t=(await api.queue()).tasks[0];assert.equal(t.reason,'review-history-changed');assert.equal(r.saves,0);
+ assert([...r.files.keys()].some(k=>k.includes(t.id+'-0.json')));
+});
+test('wrong-source revision preserves the original and resolves only its own stage',async()=>{
+ const {r,api,preview}=await revisionFixture();
+ await api.action(r.args,false,'fill',1);await r.tick();
+ const [path,raw]=[...r.files.entries()].find(([k])=>k.includes('/responses/'));
+ const e=JSON.parse(raw),older=r.items.get(r.parent.notes[0]),html=older.getNote();
+ e.input.text='Abstract\nPurchase this article';e.input.pdfKey='BADPDF99';
+ r.files.set(path,JSON.stringify({...e,stage:'L2'}));await assert.rejects(preview());
+ r.files.set(path,JSON.stringify(e));
+ const v=await preview();assert(v.previous.includes(older.key));
+ await api.startRevision(v.token,()=>true);await r.tick();
+ const row=await api.inspectOne(1);assert.equal(row.levels[0],'complete');
+ assert.equal(older.getNote(),html);assert.equal(r.parent.notes.length,2);assert(!row.revisions.includes('L1'),JSON.stringify(row.revisions));
+ await assert.rejects(preview());
+});
+test('GEO review resolves a raised citation via a live chrome panel only for the matching saved input',async()=>{
+ const r=runtime(),source='From GSE12345660 we obtain the expression data.';
+ r.files.set('/cache/pdf',source);await r.start();await r.configure();const api=r.args.api;
+ const fetch=r.context.fetch;
+ r.context.fetch=async(...args)=>{
+  const body=await (await fetch(...args)).json();
+  body.choices[0].message.content=body.choices[0].message.content.replace('supported finding','finding for GSE123456');
+  return {ok:true,json:async()=>body};
+ };
+ await api.action(r.args,false,'fill',1);await r.tick();
+ const n=r.items.get(r.parent.notes[0]);r.Zotero.Items.get=id=>r.items.get(id);r.Zotero.Items.getByLibraryAndKey=()=>n;
+ const alert=async()=>(await api.inspectOne(1)).findings.some(f=>f.group==='geo');
+ assert(await alert());
+ let seen=0;
+ r.Services.wm={getEnumerator:()=>[{location:{href:'chrome://zotero-literature-flow/content/panel.xhtml'},lfComparePages:async({citation})=>{
+   seen++;return [[{str:citation,height:10,width:54,transform:[10,0,0,10,0,0]},{str:'60',height:8,transform:[8,0,0,8,54,3]}]];
+ }}]};
+ assert(!await alert());assert.equal(seen,1);assert(!(await api.dashboard()).rows[0].checkCitation);
+ r.files.set('/cache/pdf',source+' edit');assert(await alert());assert.equal(seen,1);assert((await api.dashboard()).rows[0].checkCitation);
+});
+test('full mixed input may be superseded by verified main pages only, without overwriting old notes',async()=>{
+ const {r,api,preview}=await revisionFixture();
+ await api.action(r.args,false,'fill',1);await r.tick();
+ const [path,raw]=[...r.files.entries()].find(([k])=>k.includes('/responses/'));
+ const e=JSON.parse(raw),n=r.items.get(r.parent.notes[0]),html=n.getNote();
+ const title=r.parent.getField('title'),main=title+'\n10.1111/main\nIntroduction\nMethods\nResults\n'+'evidence '.repeat(1500);
+ const full=main+'\fJournal, Volume 30\nSupplemental Information\n'+title+'\nFigure S1. APPENDIX-ONLY';
+ r.Zotero.Fulltext.getPages=async()=>({indexedPages:2,total:2});
+ r.files.set('/cache/pdf',full);
+ e.input.text=full;e.input.coverage={indexedPages:2,total:2};r.files.set(path,JSON.stringify(e));
+ const row=await api.inspectOne(1);assert(row.revisions.includes('L1'));assert.equal(row.parts[0].first,2);
+ const v=await preview();assert.equal(v.appendixPage,2);
+ await api.startRevision(v.token,()=>true);await r.tick();
+ const rebuilt=[...r.files.entries()].filter(([k])=>k.includes('/responses/')&&k!==path);
+ assert.equal(rebuilt.length,1);assert.equal(JSON.parse(rebuilt[0][1]).input.text,main.trimEnd());
+ assert.equal(n.getNote(),html);assert.equal(r.parent.notes.length,2);
+ assert(!(await api.inspectOne(1)).revisions.includes('L1'));
+ await assert.rejects(preview());
+});
+test('automatic MinerU rebuild requires local configuration and never runs for a reader',async()=>{
+ const r=runtime();await r.start();const api=r.args.api;
+ assert(!(await api.queue()).autoMinerU);await assert.rejects(api.pipelineOption('autoMinerU',true));
+ await r.configure();await assert.rejects(api.pipelineOption('autoMinerU',true),/目录/);
+ assert(!(await api.queue()).cacheFolder);
+});
+test('missing historical source is traced read-only to a single current paper, with changed pages shown',async()=>{
+ const {r,api}=await revisionFixture();
+ r.Zotero.Fulltext.getPages=async()=>({indexedPages:2,total:2});
+ const raw=r.files.get('/cache/pdf')+'\fPage two reports 30 participants.';
+ r.files.set('/cache/pdf',raw);
+ await api.action(r.args,false,'fill',1);await r.tick();
+ const [path,saved]=[...r.files.entries()].find(([k])=>k.includes('/responses/'));
+ const e=JSON.parse(saved),n=r.items.get(r.parent.notes[0]),html=n.getNote();
+ e.input.pdfKey='OLDPDF99';r.files.set(path,JSON.stringify(e));
+ r.Zotero.Items.getByLibraryAndKeyAsync=async()=>({key:'OLDPDF99',libraryID:1,parentItemID:1,deleted:true});
+ const row=await api.inspectOne(1);
+ assert.equal(row.traces[0].status,'原附件在回收站');assert.equal(row.traces[0].matches[0].kind,'exact');
+ r.files.set('/cache/pdf',raw.replace('30 participants','33 participants'));
+ const trace=(await api.inspectOne(1)).traces[0];
+ assert.equal(trace.matches[0].pdf,'PDF00001');assert.equal(trace.matches[0].kind,'different');
+ assert.equal(trace.matches[0].diff.join(','),'2');
+ assert.equal(r.files.get(path),JSON.stringify(e));assert.equal(n.getNote(),html);
+});
+test('new tasks send only verified main pages and retain a fingerprint of the full index',async()=>{
+ const {r,api}=await revisionFixture(),title=r.parent.getField('title');
+ const main=title+'\n10.1111/main\nIntroduction\nMethods\nResults\n'+'details '.repeat(1600);
+ const raw=main+'\fSupplementary Materials for\n'+title+'\nFigure S1. DO-NOT-SEND';
+ r.Zotero.Fulltext.getPages=async()=>({indexedPages:2,total:2});r.files.set('/cache/pdf',raw);
+ await api.action(r.args,false,'fill',1);await r.tick();
+ const [,saved]=[...r.files.entries()].find(([k])=>k.includes('/responses/'));
+ const {input}=JSON.parse(saved);
+ assert.equal(input.text,main.trimEnd());assert.equal(input.appendixPage,2);assert(input.originalHash);
+ assert.equal(input.pdfSelection,'article-main');assert.equal(r.files.get('/cache/pdf'),raw);
+ const row=await api.inspectOne(1);
+ assert(!row.revisions.includes('L1'));assert(!row.findings.some(v=>v.text.includes('当前索引与原输入不同')));
+});
+test('same-key source change and missing historical result remain distinguishable',async()=>{
+ const {r,api}=await revisionFixture();
+ r.Zotero.Fulltext.getPages=async()=>({indexedPages:2,total:2});
+ const raw=r.files.get('/cache/pdf')+'\fPage two reports 30 participants.';
+ r.files.set('/cache/pdf',raw);await api.action(r.args,false,'fill',1);await r.tick();
+ const [path]=[...r.files.entries()].find(([k])=>k.includes('/responses/'));
+ r.files.set('/cache/pdf',raw.replace('30 participants','31 participants'));
+ const [trace]=(await api.inspectOne(1)).traces;
+ assert.equal(trace.status,'同键索引已变化');assert.equal(trace.matches[0].diff.join(','),'2');
+ r.files.delete(path);
+ const [missing]=(await api.inspectOne(1)).traces;
+ assert.match(missing.status,/缺失/);assert(!missing.matches.length);
 });

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 // Private personal-library snapshot. Never include credentials, note contents,
 // provider response bodies, model prompts, file paths or executable commands.
-var LFCenter = function({pendingSeries=t=>t.provenance?.unmatchedSeries,Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTimeout,dir,engine,scope,uuid,ft,hash,act,isFilePDF,decision=()=>false}){
+var LFCenter = function({pendingCitations=t=>t.provenance?.possibleCitations,pendingSeries=t=>t.provenance?.unmatchedSeries,Zotero,IOUtils,PathUtils,ChromeUtils,setTimeout,clearTimeout,dir,engine,scope,uuid,ft,hash,act,isFilePDF,decision=()=>false}){
   const file=name=>PathUtils.join(dir,name);
   const library=()=>Zotero.Libraries.userLibraryID;
   const owner=()=>scope(library());
@@ -93,7 +93,7 @@ var LFCenter = function({pendingSeries=t=>t.provenance?.unmatchedSeries,Zotero,I
         canRevalidate:!!t.response&&(t.status==='failed'&&/^output-/.test(t.reason)||t.status==='waiting'&&t.reason==='review-source-changed'),
         decision:t.status==='waiting'&&decision(t.reason),nextAt:t.nextAt,mineru:live?files.get('cache/'+item.id):null,archived:!!t.archived,reason:t.reason,pdfRetryAt:t.pdfRetryAt,fetchProblem:t.fetchProblem,hold:!!t.holdForPDF&&s.resumePDF===false,attempts:t.attempts,
         checkUnits:!!t.provenance?.changedUnits?.length||undefined,
-        checkCitation:!!t.provenance?.possibleCitations?.length||undefined,
+        checkCitation:!!pendingCitations(t)?.length||undefined,
         checkSeries:!!pendingSeries(t)?.length||undefined,
         history:t.history||[],calls:(t.calls||[]).map(c=>({at:c.at,result:c.result,ms:c.ms,
           stream:c.stream?.requested?{requested:true,done:c.stream.done===true,format:c.stream.format==='json'?'json':undefined,
